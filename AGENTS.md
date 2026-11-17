@@ -25,6 +25,10 @@ npm test    # pretest runs typecheck + lint; inherited ORC_* is stripped, safe i
 
 Pin exact versions in `package.json` (no `~`/`^`).
 
+Do not reuse `node_modules` between a macOS host and a Linux sandbox: esbuild and
+better-sqlite3 include platform-specific binaries. Run `npm ci` on the machine
+where you build/test. Isolagent setup: `docs/isolagent.md`.
+
 ## Worktrees
 
 - Workers: stay in `assigned_worktree` from TASK_START (`<state>/worktrees/<run_id>`, already your cwd). Never create another worktree, merge, or clean up the worktree or branch; the coordinator does.

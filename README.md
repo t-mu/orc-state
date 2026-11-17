@@ -50,6 +50,7 @@ Details: [Getting started](./docs/getting-started.md). Upgrading with a coordina
 - [Getting started](./docs/getting-started.md)
 - [Architecture](./docs/architecture.md)
 - [Configuration](./docs/configuration.md)
+- [Isolagent sandbox setup](./docs/isolagent.md)
 - [CLI reference](./docs/cli.md)
 - [Contracts](./docs/contracts.md)
 - [Embedding orc](./docs/embedding.md)

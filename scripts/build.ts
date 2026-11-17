@@ -69,7 +69,9 @@ console.log(`  rewrote .ts imports → .js in ${rewritten} files`);
 
 // Copy non-TS assets that are resolved via import.meta.dirname
 for (const dir of ['schemas', 'templates', 'skills', 'agents']) {
-  cpSync(dir, `dist/${dir}`, { recursive: true });
+  // An explicit filter avoids Node's native recursive-copy fast path, which
+  // can misidentify directories on virtio-fs mounts (such as isolagent's /work).
+  cpSync(dir, `dist/${dir}`, { recursive: true, filter: () => true });
 }
 // Strip package-irrelevant source metadata from the published tarball.
 rmSync('dist/skills/.npmignore', { force: true });
