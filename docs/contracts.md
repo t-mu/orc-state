@@ -30,9 +30,10 @@ Project state directory: `<data-home>/projects/<project_id>/` (sessions receive 
 |------|---------|
 | `project.json` | Project descriptor (id, name, target root); lets a worker resolve its project without the registry |
 | `coordinator.pid` | Coordinator pid lock (pid + process start + `schemas`, the schema range it supports) |
+| `coordinator.log` | Detached coordinator stdout/stderr, append-only, `0600`; inspect when its control API fails to become ready |
 | `control.json` | Control API descriptor (protocol version, transport, socket path, daemon pid, `schemas`) |
 | `control.token` | Control API bearer token, `0600`, rotated on each daemon start |
-| `control.sock` | Control API Unix socket, `0600` (when the path is too long: `~/.orc/run/` on macOS, else the OS temp dir) |
+| `control.sock` | Control API Unix socket, `0600` (when the path is too long or the state filesystem rejects sockets: private `~/.orc/run/` on macOS, else the OS temp dir; `control.json` names the actual socket) |
 | `operator.token` | Operator token, rewritten on every coordinator start |
 | `run-worktrees.json` | Run → worktree/branch mapping |
 | `worktrees/<run_id>/` | Run worktrees (git worktrees of the target repo; `ORC_WORKTREES_DIR` overrides) |
@@ -441,7 +442,7 @@ With `--json`, `task-cancel`, `task-reset`, `task-unblock`, `task-mark-done`, `d
 | `orc worker-remove <id> --json` | `{ worker_id, removed: true, session_stopped }`; refusals are `not_found` (unknown worker) or `conflict` (master, scout, active claim) |
 | `orc worker-gc --json` | `{ removed_workers, removed_hook_files }` |
 | `orc kill-all --json` | `{ coordinator: 'stopped'\|'already_stopped'\|'not_running'\|'signal_failed', coordinator_pid, sessions_stopped, agents_cleared, agents_kept, tasks_reset, claims_cancelled, runs_kept, worktrees_removed }` |
-| `orc coordinator start\|stop\|restart\|status --json` (MCP `restart_coordinator` returns the `restart` shape) | `{ action, changed, running, pid, version, socket, started_at, stale }`, plus `previous_pid` for `restart` (the stopped coordinator's pid, `null` when none ran). `pid` is `null` when not running; `version`, `started_at` and `stale` (a restart hint, as `checks.coordinatorCode.warning`) come from the coordinator's `/v1/health` and are `null` when it does not answer; `socket` is the control socket path; `changed` is true when `start` started it, `stop` stopped it, or `restart` ran. `start`, `stop` and `restart` exit 75 (`unavailable`) when the coordinator does not appear or stop within 2 s; `stop` and `restart` exit 1 (`conflict`) when `coordinator.pid` records no `started_at`. `stop` and `restart` never change tasks, claims, agents or worktrees |
+| `orc coordinator start\|stop\|restart\|status --json` (MCP `restart_coordinator` returns the `restart` shape) | `{ action, changed, running, pid, version, socket, started_at, stale }`, plus `previous_pid` for `restart` (the stopped coordinator's pid, `null` when none ran). `pid` is `null` when not running; `version`, `started_at` and `stale` (a restart hint, as `checks.coordinatorCode.warning`) come from the coordinator's `/v1/health` and are `null` when it does not answer; `socket` is the published control socket path; `changed` is true when `start` started it, `stop` stopped it, or `restart` ran. Starting a new coordinator waits up to 2 s for its control API health check; a PID lock alone is not success. `start` and `restart` exit 75 (`unavailable`) when it does not become ready, with its `coordinator.log` path in the error. `stop` and `restart` exit 75 when the coordinator does not stop within 2 s, or 1 (`conflict`) when `coordinator.pid` records no `started_at`. `stop` and `restart` never change tasks, claims, agents or worktrees |
 
 #### `orc project …` output
 

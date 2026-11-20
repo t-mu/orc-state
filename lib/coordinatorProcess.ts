@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findLiveCoordinator } from './coordinatorLiveness.ts';
 import { ControlClient, controlSocketFromEnv } from './controlClient.ts';
-import { ControlError, defaultSocketPath } from './controlProtocol.ts';
+import { ControlError, controlSocketPath } from './controlProtocol.ts';
 import { staleCodeWarning } from './codeIdentity.ts';
 import { stripNestedProviderEnv } from './providerChildEnv.ts';
 import { isZombie } from './processIdentity.ts';
@@ -47,20 +47,38 @@ export function coordinatorStatus(stateDir: string): { running: boolean; pid: nu
   return live ? { running: true, pid: live.pid } : { running: false, pid: readCoordinatorPidRecord(stateDir)?.pid ?? null };
 }
 
-/** Start a detached coordinator for the project and wait up to 2 s for it to be live (a stale pid lock does not count); null when it did not appear. */
+/** Start a detached coordinator and wait up to 2 s for its control API, not just its pid lock. */
 export async function spawnCoordinator(stateDir: string, projectId: string): Promise<number | null> {
-  const child = spawn(process.execPath, [coordinatorScriptPath()], {
-    // A coordinator spawned from a session (the master's MCP server) must not inherit that session's secret.
-    env: { ...stripNestedProviderEnv(process.env), ORC_PROJECT_ID: projectId, ORC_STATE_DIR: stateDir },
-    detached: true,
-    stdio: 'ignore',
-  });
+  const log = openSync(join(stateDir, 'coordinator.log'), 'a', 0o600);
+  let child: ReturnType<typeof spawn>;
+  try {
+    fchmodSync(log, 0o600);
+    child = spawn(process.execPath, [coordinatorScriptPath()], {
+      // A coordinator spawned from a session (the master's MCP server) must not inherit that session's secret.
+      env: { ...stripNestedProviderEnv(process.env), ORC_PROJECT_ID: projectId, ORC_STATE_DIR: stateDir },
+      detached: true,
+      stdio: ['ignore', log, log],
+    });
+  } finally {
+    closeSync(log);
+  }
+  let spawnError: Error | null = null;
+  child.on('error', (error) => { spawnError = error; });
   child.unref();
 
-  for (let i = 0; i < 10; i++) {
+  const deadline = Date.now() + 2_000;
+  while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 200));
+    if (spawnError) throw new ControlError('unavailable', `coordinator could not start: ${String(spawnError)}; check ${join(stateDir, 'coordinator.log')}`, 503);
+    if (child.exitCode != null || child.signalCode != null) return null;
     const pid = findLiveCoordinator(stateDir)?.pid ?? null;
-    if (pid) return pid;
+    if (!pid) continue;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try {
+      await new ControlClient(stateDir, { timeoutMs: Math.min(200, remaining) }).health();
+      if (child.exitCode == null && child.signalCode == null && findLiveCoordinator(stateDir)?.pid === pid) return pid;
+    } catch { /* the pid lock is acquired before the control API is ready */ }
   }
   return null;
 }
@@ -123,7 +141,7 @@ export interface CoordinatorDescription {
 export async function describeCoordinator(stateDir: string, socketPath: string | null = controlSocketFromEnv()): Promise<CoordinatorDescription> {
   const { running, pid } = coordinatorStatus(stateDir);
   if (!running) return { running, pid: null, version: null, socket: null, started_at: null, stale: null };
-  const socket = socketPath ?? defaultSocketPath(stateDir);
+  const socket = socketPath ?? controlSocketPath(stateDir);
   try {
     const health = await new ControlClient(stateDir, { timeoutMs: 3_000, socketPath }).health();
     return { running, pid, version: health.version, socket, started_at: health.started_at, stale: staleCodeWarning(health) };
@@ -161,7 +179,7 @@ export async function startCoordinatorIfStopped(stateDir: string, projectId: str
   if (running && pid !== null) return { pid, started: false };
   ensureStateInitialized(stateDir);
   const spawned = await spawnCoordinator(stateDir, projectId);
-  if (spawned === null) throw new ControlError('unavailable', 'coordinator did not come up within 2 s; check orc status, then retry', 503);
+  if (spawned === null) throw new ControlError('unavailable', `coordinator control API did not become ready within 2 s; check ${join(stateDir, 'coordinator.log')}`, 503);
   return { pid: spawned, started: true };
 }
 

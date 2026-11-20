@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { recordProviderSession } from './runStore.ts';
 import { readProjectDescriptor } from './projectContext.ts';
-import { defaultSocketPath } from './controlProtocol.ts';
+import { controlSocketPath } from './controlProtocol.ts';
 import { SESSION_OWNER_TTL_MS, currentSessionOwnerId, type SupervisedSession } from './sessionSupervisor.ts';
 import { beginSessionResume, completeSessionResume } from './sessionResume.ts';
 import { sessionCapabilities } from './sessionCapabilities.ts';
@@ -49,7 +49,7 @@ export function normalizeWorkerEnv(
     env.ORC_PROJECT_ID = project.id;
     // The state-dir bridge: a sandboxed worker resolves its project from this directory's descriptor without opening the registry.
     env.ORC_STATE_DIR = project.stateDir;
-    env.ORC_CONTROL_SOCKET = defaultSocketPath(project.stateDir);
+    env.ORC_CONTROL_SOCKET = controlSocketPath(project.stateDir);
     // The session id names the session (report-for-duty); its secret, held only in this
     // environment, is the credential every control call presents (task 231). A master
     // secret, and the legacy ORC_SESSION_TOKEN name for the id, inherited from the

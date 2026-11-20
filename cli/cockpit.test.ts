@@ -245,6 +245,15 @@ describe('registrySettingsHost', () => {
     expect(() => host.write('missing', 'worker_pool.max_workers', 1)).toThrow('not registered');
   });
 
+  it('keeps the saved worker limit across a failed coordinator restart and reopening the registry', async () => {
+    const host = setup((_file, _args, _options, callback) => callback(new Error('control socket unavailable'), '', ''));
+    host.write(projectId, 'worker_pool.max_workers', 3);
+    await expect(host.restartCoordinator(projectId)).rejects.toThrow('control socket unavailable');
+    registry.close();
+    registry = new ProjectRegistry(join(temp, 'data'));
+    expect(registrySettingsHost(['/bin/node', '/orc/cli/orc.ts'], registry).read(projectId)).toMatchObject({ 'worker_pool.max_workers': 3 });
+  });
+
   it('restarts the coordinator as orc --project=<id> coordinator restart --json without the project environment', async () => {
     const calls: Array<{ file: string; args: string[]; env: NodeJS.ProcessEnv }> = [];
     const host = setup((file, args, options, callback) => { calls.push({ file, args, env: options.env }); callback(null, '{}', ''); });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
+import { Server as NetServer } from 'node:net';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { cleanupTempStateDir, createTempStateDir, seedState } from '../test-fixtures/stateHelpers.ts';
@@ -13,7 +14,7 @@ import { RUNTIME_SCHEMA, RUNTIME_SCHEMA_VERSION } from './runtimeSchema.ts';
 import { ORC_PACKAGE_ROOT } from './paths.ts';
 import { ControlClient, controlSocketFromEnv, type EventRow } from './controlClient.ts';
 import { readBuildId } from './codeIdentity.ts';
-import { CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_TOKEN_FILE, ControlError, OPERATOR_HEADER, OPERATOR_TOKEN_FILE, PROTOCOL_HEADER, defaultSocketPath } from './controlProtocol.ts';
+import { CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_TOKEN_FILE, ControlError, OPERATOR_HEADER, OPERATOR_TOKEN_FILE, PROTOCOL_HEADER, defaultSocketPath, localSocketPath } from './controlProtocol.ts';
 import { sessionAuthenticator, startControlServer, type ControlServer } from './controlServer.ts';
 import Database from 'better-sqlite3';
 import { closeProjectTaskStores, initProjectTaskStore } from './projectTasks.ts';
@@ -21,6 +22,7 @@ import { PROJECT_TASK_SCHEMA, ProjectTaskStore } from './projectTaskStore.ts';
 import { credentialHash } from './sessionCredentials.ts';
 import { closeMemoryDb, storeDrawer } from './memoryStore.ts';
 import type { Claim } from '../types/claims.ts';
+import { normalizeWorkerEnv } from './workerRuntime.ts';
 
 const exec = promisify(execFile);
 const repoRoot = join(import.meta.dirname, '..');
@@ -833,5 +835,60 @@ describe('local daemon control API', () => {
     expect(Buffer.byteLength(path)).toBeLessThanOrEqual(104);
     expect(statSync(join(path, '..')).mode & 0o777).toBe(0o700);
     expect(defaultSocketPath(join(dir, 'x'.repeat(120)))).toBe(path);
+  });
+
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM'])('keeps persistent state and serves clients and workers when its filesystem rejects sockets (%s)', async (code) => {
+    await server.close();
+    const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementationOnce(function (this: NetServer) {
+      queueMicrotask(() => this.emit('error', Object.assign(new Error('shared filesystem cannot bind sockets'), { code })));
+      return this;
+    });
+    try {
+      server = await startControlServer(dir);
+      expect(listen).toHaveBeenCalledTimes(2);
+      expect(server.endpoint.path).toBe(localSocketPath(dir));
+      expect(server.endpoint.path).not.toBe(defaultSocketPath(dir));
+      expect(statSync(server.endpoint.path).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(join(dir, CONTROL_ENDPOINT_FILE), 'utf8'))).toMatchObject({ path: server.endpoint.path });
+      expect(existsSync(join(dir, 'events.db'))).toBe(true);
+      expect(await new ControlClient(dir).health()).toMatchObject({ protocol_version: CONTROL_PROTOCOL_VERSION });
+      const worker = normalizeWorkerEnv({}, null, { id: 'project', stateDir: dir });
+      expect(worker.ORC_CONTROL_SOCKET).toBe(server.endpoint.path);
+      expect(await new ControlClient(dir, { socketPath: worker.ORC_CONTROL_SOCKET }).health()).toMatchObject({ protocol_version: CONTROL_PROTOCOL_VERSION });
+      await server.close();
+      expect(existsSync(server.endpoint.path)).toBe(false);
+      expect(existsSync(join(dir, CONTROL_ENDPOINT_FILE))).toBe(false);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it.each(['EACCES', 'EADDRINUSE'])('does not relocate a socket after %s', async (code) => {
+    await server.close();
+    const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementationOnce(function (this: NetServer) {
+      queueMicrotask(() => this.emit('error', Object.assign(new Error('bind failed'), { code })));
+      return this;
+    });
+    try {
+      await expect(startControlServer(dir)).rejects.toMatchObject({ code });
+      expect(listen).toHaveBeenCalledTimes(1);
+      expect(existsSync(join(dir, CONTROL_ENDPOINT_FILE))).toBe(false);
+    } finally {
+      listen.mockRestore();
+    }
+  });
+
+  it('does not relocate an explicitly requested socket', async () => {
+    await server.close();
+    const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementationOnce(function (this: NetServer) {
+      queueMicrotask(() => this.emit('error', Object.assign(new Error('bind failed'), { code: 'ENOTSUP' })));
+      return this;
+    });
+    try {
+      await expect(startControlServer(dir, { socketPath: defaultSocketPath(dir) })).rejects.toMatchObject({ code: 'ENOTSUP' });
+      expect(listen).toHaveBeenCalledTimes(1);
+    } finally {
+      listen.mockRestore();
+    }
   });
 });

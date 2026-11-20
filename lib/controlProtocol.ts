@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { OrcEvent } from '../types/events.ts';
@@ -147,6 +147,11 @@ const SOCKET_PATH_MAX_BYTES = 100;
 export function defaultSocketPath(stateDir: string, options: SocketPathOptions = {}): string {
   const preferred = join(stateDir, 'control.sock');
   if (Buffer.byteLength(preferred) <= SOCKET_PATH_MAX_BYTES) return preferred;
+  return localSocketPath(stateDir, options);
+}
+
+/** A private local endpoint for long paths and state filesystems that cannot host sockets. */
+export function localSocketPath(stateDir: string, options: SocketPathOptions = {}): string {
   const name = `${createHash('sha256').update(stateDir).digest('hex').slice(0, 16)}.sock`;
   const tmpFallback = join(options.tmpDir ?? tmpdir(), `orc-control-${process.getuid?.() ?? 'user'}`);
   let dir = tmpFallback;
@@ -160,4 +165,13 @@ export function defaultSocketPath(stateDir: string, options: SocketPathOptions =
     throw new Error(`Control socket directory ${dir} must be a private directory owned by the current user`);
   }
   return join(dir, name);
+}
+
+/** Follow the published endpoint, including a filesystem fallback, when launching workers or reporting status. */
+export function controlSocketPath(stateDir: string): string {
+  try {
+    const endpoint = JSON.parse(readFileSync(join(stateDir, CONTROL_ENDPOINT_FILE), 'utf8')) as Partial<ControlEndpoint>;
+    if (endpoint.transport === 'unix' && typeof endpoint.path === 'string' && endpoint.path) return endpoint.path;
+  } catch { /* not published yet */ }
+  return defaultSocketPath(stateDir);
 }

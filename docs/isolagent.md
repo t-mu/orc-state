@@ -64,6 +64,21 @@ state mount arrives. Keep that link and leave `ORC_DATA_HOME` unset. An explicit
 `ORC_DATA_HOME` overrides the link; pointing it at `~/.agent-state/orc-state`
 creates a separate registry that plain commands will not find later.
 
+Some host shares can persist SQLite and JSON files but cannot host Unix sockets.
+Orc automatically retries its control socket in a private VM-local directory
+when the state filesystem rejects socket creation. The persistent databases and
+settings stay on the share; clients and workers find the local socket through
+`control.json`. There is no need to move all state to a VM-only data home.
+
+`orc start-session` confirms coordinator startup through its control API, not
+just its PID lock. If startup fails, inspect the project's `coordinator.log`
+path printed by the command. A worker limit saved through the cockpit remains
+in the registry even if restarting the coordinator fails.
+
+If an earlier workaround added `ORC_DATA_HOME="$HOME/.orc-state"` to shell
+startup files, preserve that directory before reverting the override. Changing
+data homes does not migrate existing tasks, runs, conversations or memory.
+
 If you previously registered projects under that extra location, inspect both
 registries with `orc project list` using their respective data homes before
 choosing one. Registering `/work` again in the default registry does not migrate

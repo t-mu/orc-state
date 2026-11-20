@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { defaultSocketPath } from './controlProtocol.ts';
+import { controlSocketPath, defaultSocketPath, localSocketPath } from './controlProtocol.ts';
 
 describe('defaultSocketPath', () => {
   let root: string;
@@ -58,5 +58,34 @@ describe('defaultSocketPath', () => {
     expect(path.startsWith(join(tmp, 'orc-control-'))).toBe(true);
     expect(path).toMatch(/\/orc-control-[^/]+\/[0-9a-f]{16}\.sock$/);
     expect(statSync(join(path, '..')).mode & 0o777).toBe(0o700);
+  });
+
+  it('can choose a private local socket even when the state path is short', () => {
+    const stateDir = join(root, 's');
+    const options = { platform: 'linux' as const, tmpDir: tmp };
+    const socket = localSocketPath(stateDir, options);
+    expect(socket).not.toBe(defaultSocketPath(stateDir));
+    expect(socket.startsWith(tmp + '/')).toBe(true);
+    expect(localSocketPath(stateDir, options)).toBe(socket);
+    expect(statSync(join(socket, '..')).mode & 0o777).toBe(0o700);
+  });
+
+  it('refuses a symlink or a directory accessible to another user for the local socket', () => {
+    const directory = join(tmp, `orc-control-${process.getuid?.() ?? 'user'}`);
+    mkdirSync(directory, { recursive: true, mode: 0o755 });
+    chmodSync(directory, 0o755);
+    expect(() => localSocketPath(root, { platform: 'linux', tmpDir: tmp })).toThrow('private directory');
+    rmSync(directory, { recursive: true });
+    mkdirSync(home);
+    symlinkSync(home, directory);
+    expect(() => localSocketPath(root, { platform: 'linux', tmpDir: tmp })).toThrow();
+  });
+
+  it('uses the published socket instead of recomputing it from the state path', () => {
+    expect(controlSocketPath(root)).toBe(defaultSocketPath(root));
+    writeFileSync(join(root, 'control.json'), JSON.stringify({ transport: 'unix', path: '/tmp/local-control.sock' }));
+    expect(controlSocketPath(root)).toBe('/tmp/local-control.sock');
+    writeFileSync(join(root, 'control.json'), '{broken');
+    expect(controlSocketPath(root)).toBe(defaultSocketPath(root));
   });
 });

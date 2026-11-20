@@ -1,13 +1,13 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { connect } from 'node:net';
 import { join } from 'node:path';
 import { atomicWriteJson } from './atomicWrite.ts';
 import { CommandDispatcher, type CommandAuthenticator } from './commandDelivery.ts';
 import {
   CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSIONS, CONTROL_TOKEN_FILE, ControlError, OPERATOR_TOKEN_FILE,
-  OPERATOR_HEADER, PROTOCOL_HEADER, SESSION_HEADER, defaultSocketPath,
+  OPERATOR_HEADER, PROTOCOL_HEADER, SESSION_HEADER, defaultSocketPath, localSocketPath,
   type AckState, type ControlEndpoint, type StreamFrame, type SubmitCommandRequest, type TerminalFrame,
 } from './controlProtocol.ts';
 import { captureCodeIdentity, type CodeIdentity } from './codeIdentity.ts';
@@ -196,8 +196,19 @@ async function clearStaleSocket(path: string): Promise<void> {
   unlinkSync(path);
 }
 
+async function listenSocket(server: Server, path: string): Promise<void> {
+  await clearStaleSocket(path);
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => { server.off('listening', onListening); reject(error); };
+    const onListening = () => { server.off('error', onError); resolve(); };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(path);
+  });
+}
+
 export async function startControlServer(stateDir: string, options: ControlServerOptions = {}): Promise<ControlServer> {
-  const socketPath = options.socketPath ?? defaultSocketPath(stateDir);
+  let socketPath = options.socketPath ?? defaultSocketPath(stateDir);
   const pollMs = options.pollMs ?? 200;
   const heartbeatMs = options.heartbeatMs ?? 10_000;
   const commands = options.commands ?? new CommandDispatcher(stateDir, {
@@ -604,11 +615,17 @@ export async function startControlServer(stateDir: string, options: ControlServe
     });
   });
 
-  await clearStaleSocket(socketPath);
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(socketPath, () => { server.off('error', reject); resolve(); });
-  });
+  try {
+    await listenSocket(server, socketPath);
+  } catch (error) {
+    // virtio-fs and other shared filesystems can store the databases but reject
+    // Unix socket creation. Keep persistent state in place; only move the socket.
+    if (options.socketPath !== undefined || !['ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    const fallback = localSocketPath(stateDir);
+    if (fallback === socketPath) throw error;
+    socketPath = fallback;
+    await listenSocket(server, socketPath);
+  }
   const terminalSweep = setInterval(() => {
     try { terminals.reconcile(); } catch { /* next sweep retries; requests still report errors */ }
   }, 5_000);
