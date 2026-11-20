@@ -344,7 +344,7 @@ export function unblockTask(stateDir: string, { task_ref, reason = null, actor_i
 }
 
 /** Answer a worker's input request; the caller has already been authorized as the master or operator. */
-export function respondInput(stateDir: string, { run_id, agent_id, response, actor_id, request_id, record_memory = false }: Record<string, unknown> = {}): OperatorResults['respond-input'] {
+export function respondInput(stateDir: string, { run_id, agent_id, response, actor_id, request_id, record_memory = true }: Record<string, unknown> = {}): OperatorResults['respond-input'] {
   if (typeof run_id !== 'string' || !run_id) throw new InputError('run_id is required');
   if (typeof agent_id !== 'string' || !agent_id) throw new InputError('agent_id is required');
   if (typeof response !== 'string' || (response).length === 0) {

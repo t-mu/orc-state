@@ -17,6 +17,7 @@ import { credentialHash } from './sessionCredentials.ts';
 import { PROJECT_DESCRIPTOR } from './projectRegistry.ts';
 import type { Claim } from '../types/claims.ts';
 import { startFakeCoordinator } from '../test-fixtures/fakeCoordinator.ts';
+import { closeMemoryDb, listDrawers } from './memoryStore.ts';
 
 let dir: string;
 /** A test state directory stands in for the registered project the CLI would refuse to run without. */
@@ -53,6 +54,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   closeAllDatabases();
+  closeMemoryDb(dir);
   cleanupTempStateDir(dir);
 });
 
@@ -223,6 +225,20 @@ describe('master and operator mutations through the coordinator (task 232)', () 
     expect(queryEvents(dir, { event_type: 'task_updated' }).at(-1)).toMatchObject({ actor_id: 'master' });
     expect(() => invokeTool(dir, 'respond_input', { run_id: 'run-a', agent_id: 'worker-a', response: 'yes' }, { requireProject: inProject, credential: null }))
       .toThrow(/respond_input needs the master session.*Only the master can do this/);
+  });
+
+  it('records MCP and CLI answers in the same decision memory', async () => {
+    const worker = new ControlClient(dir, { credential: 'session-a' });
+    await worker.lifecycle({ op: 'input-request', run_id: 'run-a', agent_id: 'worker-a', question: 'Which test gate?' });
+    await invokeTool(dir, 'respond_input', { run_id: 'run-a', agent_id: 'worker-a', response: 'Use the focused test suite.' },
+      { requireProject: inProject, credential: 'session-master' });
+    await worker.lifecycle({ op: 'input-request', run_id: 'run-a', agent_id: 'worker-a', question: 'Which branch?' });
+    await submitOperatorMutation({ op: 'respond-input', run_id: 'run-a', agent_id: 'worker-a', response: 'Use main.', record_memory: true },
+      { env: { ORC_MASTER_SECRET: 'session-master' }, requireProject: inProject, stateDir: dir });
+    expect(listDrawers(dir, { hall: 'decisions', room: 'master-input' })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ content: 'Q: Which test gate?\nA: Use the focused test suite.', importance: 7, source_ref: 'run-a' }),
+      expect.objectContaining({ content: 'Q: Which branch?\nA: Use main.', importance: 7, source_ref: 'run-a' }),
+    ]));
   });
 
   it('the MCP write tools refuse a server without the master session; the operator uses the CLI', () => {

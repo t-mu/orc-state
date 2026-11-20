@@ -287,7 +287,7 @@ export const TOOLS = [
   },
   {
     name: 'respond_input',
-    description: 'Respond to a worker input request for a specific run/agent pair.',
+    description: 'Respond to a worker input request for a specific run/agent pair. Records the question and answer in decisions/master-input memory, like the CLI.',
     inputSchema: {
       type: 'object',
       required: ['run_id', 'agent_id', 'response'],
