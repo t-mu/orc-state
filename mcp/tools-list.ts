@@ -1,5 +1,27 @@
 export const TOOLS = [
   {
+    name: 'get_project_config',
+    description: 'Read effective settings for this project, including worker_pool.max_workers and worker_pool.provider. Omit key to list all settings.',
+    inputSchema: {
+      type: 'object',
+      properties: { key: { type: 'string' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'set_project_config',
+    description: 'Set one project setting, like orc project config set. Master only; cannot change global settings. Worker count is read each tick; provider, model and execution-mode changes affect later launches, and coordinator startup settings require restart_coordinator.',
+    inputSchema: {
+      type: 'object',
+      required: ['key', 'value'],
+      properties: {
+        key: { type: 'string', description: 'Supported project setting, such as worker_pool.max_workers or worker_pool.provider.' },
+        value: { type: ['string', 'number', 'null'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'list_tasks',
     description: 'List backlog tasks (summary view: ref, title, status, feature_ref, task_type, priority, owner, depends_on). By default excludes terminal tasks — pass status="done" or "cancelled" to retrieve them. Use get_task(ref) for full detail including description and acceptance_criteria.',
     inputSchema: {

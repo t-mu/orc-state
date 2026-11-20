@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { cleanupTempStateDir, createTempStateDir, seedProjectTasks, seedState } from '../test-fixtures/stateHelpers.ts';
 import { closeAllDatabases, initEventsDb, queryEvents, withEventDbTransaction } from './eventLog.ts';
@@ -14,7 +15,7 @@ import { applyOperatorMutation, authorizeOperator, parseOperatorRequest } from '
 import { readAgents, readBacklog, readClaims } from './stateReader.ts';
 import { invokeTool } from '../mcp/server.ts';
 import { credentialHash } from './sessionCredentials.ts';
-import { PROJECT_DESCRIPTOR } from './projectRegistry.ts';
+import { PROJECT_DESCRIPTOR, ProjectRegistry } from './projectRegistry.ts';
 import type { Claim } from '../types/claims.ts';
 import { startFakeCoordinator } from '../test-fixtures/fakeCoordinator.ts';
 import { closeMemoryDb, listDrawers } from './memoryStore.ts';
@@ -68,6 +69,37 @@ describe('parseOperatorRequest (task 232)', () => {
       { op: 'cancel-task', task_ref: 'x', actor_id: 'Not Valid' },
     ]) {
       expect(() => parseOperatorRequest(body), JSON.stringify(body)).toThrow(expect.objectContaining({ code: 'bad_request' }));
+    }
+  });
+});
+
+describe('project configuration through MCP', () => {
+  it('reads and writes project settings with CLI validation and master authorization', async () => {
+    const repo = join(dir, 'repo');
+    mkdirSync(repo);
+    execFileSync('git', ['init', '-q', repo]);
+    vi.stubEnv('ORC_DATA_HOME', join(dir, 'registry'));
+    const registry = new ProjectRegistry();
+    try {
+      const project = registry.add(repo);
+      registry.setSetting('worker_pool.max_workers', 1);
+      const options = { requireProject: inProject, projectId: () => project.id, credential: 'session-master' };
+      expect(invokeTool(dir, 'get_project_config', {}, options)).toMatchObject({ 'worker_pool.max_workers': 1 });
+      expect(invokeTool(dir, 'set_project_config', { key: 'worker_pool.max_workers', value: 4 }, options))
+        .toMatchObject({ key: 'worker_pool.max_workers', value: 4, scope: project.id });
+      await invokeTool(dir, 'set_project_config', { key: 'worker_pool.provider', value: 'claude' }, options);
+      expect(registry.settings(project.id)).toMatchObject({ 'worker_pool.max_workers': 4, 'worker_pool.provider': 'claude' });
+      expect(registry.settings()).toEqual({ 'worker_pool.max_workers': 1 });
+      expect(invokeTool(dir, 'get_project_config', { key: 'worker_pool.provider' }, options)).toEqual({ key: 'worker_pool.provider', value: 'claude' });
+      expect(() => invokeTool(dir, 'set_project_config', { key: 'worker_pool.max_workers', value: -1 }, options)).toThrow('non-negative integer');
+      expect(() => invokeTool(dir, 'set_project_config', { key: 'unsupported', value: 1 }, options)).toThrow();
+      for (const credential of [null, 'session-a']) {
+        expect(() => invokeTool(dir, 'set_project_config', { key: 'worker_pool.max_workers', value: 8 }, { ...options, credential })).toThrow();
+      }
+      expect(registry.settings(project.id)['worker_pool.max_workers']).toBe(4);
+    } finally {
+      registry.close();
+      vi.unstubAllEnvs();
     }
   });
 });

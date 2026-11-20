@@ -22,6 +22,7 @@ import { ControlClient, controlSocketFromEnv } from '../lib/controlClient.ts';
 import { routeToCoordinator, submitProjectWrite } from '../lib/projectWriteDispatch.ts';
 import * as handlers from './handlers.ts';
 import { TOOLS } from './tools-list.ts';
+import { ProjectRegistry } from '../lib/projectRegistry.ts';
 
 const server = new Server(
   { name: 'orchestrator', version: '0.1.0' },
@@ -90,6 +91,7 @@ const MASTER_WRITE_TOOLS: Readonly<Record<string, string>> = {
   close_run: 'orc run-close',
   restart_coordinator: 'orc coordinator restart',
   memory_store: 'orc memory-record',
+  set_project_config: 'orc project config set',
 };
 const MASTER_ONLY_TOOLS: ReadonlySet<string> = new Set(['respond_input', 'request_scout', 'remove_scout']);
 
@@ -107,6 +109,25 @@ export function invokeTool(stateDir: string, name: string, args: Record<string, 
     // The server presents the session it runs in: the master's (from start-session) acts as the master,
     // and a worker's is refused like its shell.
     return submitOperatorMutation({ op, ...args }, { credential, stateDir, requireProject });
+  }
+  if (name === 'get_project_config' || name === 'set_project_config') {
+    requireProject();
+    if (name === 'set_project_config') masterForCredential(stateDir, credential!);
+    const registry = new ProjectRegistry();
+    try {
+      const id = projectId();
+      const key = args.key as string | undefined;
+      if (name === 'set_project_config') {
+        registry.setSetting(key!, args.value, id);
+        return { key, value: registry.settings(id)[key!], scope: id };
+      }
+      const settings = registry.effectiveSettings(id);
+      if (key === undefined) return settings;
+      if (!(key in settings)) throw new Error(`Setting is not configured: ${key}`);
+      return { key, value: settings[key] };
+    } finally {
+      registry.close();
+    }
   }
   if (name === 'request_scout' || name === 'get_scout_report' || name === 'remove_scout') {
     // Scouts are the master's: a worker session cannot launch, read or stop them. The master acts as itself;
