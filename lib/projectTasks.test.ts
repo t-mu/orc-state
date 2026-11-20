@@ -34,6 +34,22 @@ afterEach(() => {
 });
 
 describe('storage-neutral task authoring', () => {
+  it.each([
+    { feature: 'phase-3', ref: 'foo' },
+    { feature: 'phase-3', ref: 'phase-3/foo' },
+    { ref: 'phase-3/foo' },
+  ])('accepts a slug or a full ref without duplicating the feature: %j', (input) => {
+    const task = createProjectTask(dir, { ...input, title: 'Foo' });
+    expect(task).toMatchObject({ ref: 'phase-3/foo', metadata: { feature: 'phase-3' } });
+  });
+
+  it('explains a feature/full-ref mismatch and rejects malformed full refs', () => {
+    expect(() => createProjectTask(dir, { feature: 'phase-3', ref: 'phase-2/foo', title: 'Foo' }))
+      .toThrow('Task ref phase-2/foo does not match feature phase-3');
+    expect(() => createProjectTask(dir, { ref: 'phase-3/foo/bar', title: 'Foo' })).toThrow('Invalid task ref');
+    expect(initProjectTaskStore(dir).listTasks()).toHaveLength(0);
+  });
+
   it('parses title and acceptance criteria from a Markdown body', () => {
     const body = '---\nref: x\n---\n# Heading title\n\n## Acceptance criteria\n\n- [ ] One\n- [x] Two\n\n## Notes\n- not a criterion\n';
     expect(parseBodyTitle(body)).toBe('Heading title');

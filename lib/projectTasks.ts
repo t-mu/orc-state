@@ -349,16 +349,18 @@ function assertActor(actorId: string): void {
  */
 export function prepareProjectTask(store: Pick<ProjectTaskStore, 'getTask'>, input: TaskAuthoringInput, actorId = 'human'): { spec: TaskSpecInput; owner: string | null } {
   assertActor(actorId);
-  const feature = optionalString(input.feature, 'feature')?.trim() || 'general';
+  const explicitRef = optionalString(input.ref, 'ref');
+  const feature = optionalString(input.feature, 'feature')?.trim() || (explicitRef?.includes('/') ? explicitRef.split('/')[0] : 'general');
   const description = optionalString(input.description, 'description');
   const acceptanceCriteria = optionalStringArray(input.acceptance_criteria, 'acceptance_criteria');
   const explicitTitle = optionalString(input.title, 'title');
   const explicitBody = optionalString(input.body_markdown, 'body_markdown');
   if (!explicitTitle && !explicitBody) throw new TaskInputError('title or body_markdown is required');
   const bodyMarkdown = explicitBody ?? renderTaskBody(explicitTitle!, description, acceptanceCriteria);
-  const slug = optionalString(input.ref, 'ref') ?? slugify(explicitTitle ?? bodyMarkdown.split('\n').find((line) => line.startsWith('# '))?.slice(2) ?? '');
-  const ref = `${feature}/${slug}`;
+  const slug = explicitRef ?? slugify(explicitTitle ?? bodyMarkdown.split('\n').find((line) => line.startsWith('# '))?.slice(2) ?? '');
+  const ref = slug.includes('/') ? slug : `${feature}/${slug}`;
   if (!slug || !TASK_REF_RE.test(ref)) throw new TaskInputError(`Invalid task ref: ${ref}`);
+  if (ref.split('/')[0] !== feature) throw new TaskInputError(`Task ref ${ref} does not match feature ${feature}; use a slug or a full ref starting with ${feature}/`);
   const dependsOn = optionalStringArray(input.depends_on, 'depends_on');
   validateDependencyRefs(dependsOn);
   const priority = optionalChoice(input.priority, 'priority', TASK_PRIORITIES) as TaskPriority | undefined;

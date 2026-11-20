@@ -110,10 +110,10 @@ export const TOOLS = [
       properties: {
         feature: {
           type: 'string',
-          description: 'Feature ref. Defaults to "general" if omitted; the "general" feature is created automatically.',
+          description: 'Feature ref. Inferred from a full ref when omitted; otherwise defaults to "general".',
         },
         title: { type: 'string', description: 'Task title; defaults to the body heading.' },
-        ref: { type: 'string', description: 'Explicit slug' },
+        ref: { type: 'string', description: 'Task slug or full feature/slug ref. A full ref must match feature when both are supplied.' },
         body_markdown: { type: 'string', description: 'Full Markdown instructions delivered to the worker.' },
         description: { type: 'string' },
         acceptance_criteria: { type: 'array', items: { type: 'string' }, description: 'Parsed from body_markdown when omitted.' },
