@@ -41,7 +41,8 @@ describe('openSettingsDialog', () => {
 
   it('falls back to orc\'s defaults, and to the project-wide default provider and execution mode', () => {
     const bare = open({});
-    expect(bare.fields.map((field) => field.value)).toEqual([0, 'direct', null, 'codex', null, 'full-access']);
+    expect(bare.fields.map((field) => field.value)).toEqual([0, 'direct', null, 'claude', null, 'full-access']);
+    expect(valueOf(open({ 'master.provider': 'gemini' }), 'worker_pool.provider')).toBe('gemini');
     const defaults = open({ default_provider: 'gemini', default_execution_mode: 'sandbox', 'worker_pool.model': 'shared-model' });
     expect(valueOf(defaults, 'worker_pool.provider')).toBe('gemini');
     expect(valueOf(defaults, 'worker_pool.execution_mode')).toBe('sandbox');

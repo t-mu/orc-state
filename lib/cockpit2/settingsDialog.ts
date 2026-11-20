@@ -94,7 +94,7 @@ export function openSettingsDialog(projectId: string, projectName: string, setti
     return { key, label, options: withValue(options, value), value, original: value, restart };
   };
   // Unset, the worker pool falls back to the project-wide defaults, then to orc's (lib/providers.ts).
-  const defaultProvider = asValue(settings.default_provider) ?? 'codex';
+  const defaultProvider = asValue(settings.default_provider) ?? asValue(settings['master.provider']) ?? 'claude';
   const defaultMode = asValue(settings.default_execution_mode) ?? 'full-access';
   const provider = asValue(settings['worker_pool.provider']) ?? defaultProvider;
   return {

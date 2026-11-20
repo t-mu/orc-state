@@ -96,7 +96,7 @@ Canonical: [contracts.md → Local Control API](contracts.md#local-control-api).
 | `ORC_MASTER_MODEL` | `master.model` | provider default |
 | `ORC_MASTER_EXECUTION_MODE` | `master.execution_mode` | `full-access` |
 | `ORC_MAX_WORKERS` | `worker_pool.max_workers` | `0` |
-| `ORC_WORKER_PROVIDER` | `worker_pool.provider` | `codex` |
+| `ORC_WORKER_PROVIDER` | `worker_pool.provider` | Project default, configured master, then `claude` |
 | `ORC_WORKER_MODEL` | `worker_pool.model` | provider default |
 | `ORC_WORKER_EXECUTION_MODE` | `worker_pool.execution_mode` | `full-access` |
 | `ORC_WORKER_RUNTIME` | `worker_pool.runtime` | `cli` |
@@ -191,7 +191,7 @@ Workers are spawned on demand per task and removed after it; there are no idle w
 | Field | Default | Description |
 |-------|---------|-------------|
 | `max_workers` | `0` | Max concurrent task workers (`orc init` sets `1` when unset) |
-| `provider` | `codex` | Worker provider; a task's `required_provider` wins |
+| `provider` | `claude` | Unset: project `default_provider`, then configured master provider, then Claude (the default master provider). Explicit worker settings win; a task's `required_provider` wins for that task |
 | `model` | `null` | Worker model; a task's `model` wins, `null` leaves the provider CLI's default |
 | `provider_models` | `{}` | Per-provider model; wins over `model`, a task's `model` wins over it |
 | `execution_mode` | `full-access` | Worker execution mode |

@@ -100,7 +100,7 @@ export interface LeaseConfig {
 
 export const DEFAULT_WORKER_POOL_CONFIG: Readonly<WorkerPoolConfig> = Object.freeze({
   max_workers: 0,
-  provider: 'codex' as ProviderName,
+  provider: 'claude' as ProviderName,
   model: null,
   provider_models: Object.freeze({}),
   execution_mode: 'full-access' as ExecutionMode,
@@ -255,7 +255,8 @@ export function loadWorkerPoolConfig({
   const raw = parseSettings(settings);
   const wp = raw.worker_pool ?? {};
   const maxWorkers = parseNonNegativeInteger(env.ORC_MAX_WORKERS, 'ORC_MAX_WORKERS');
-  const provider = (env.ORC_WORKER_PROVIDER ?? (wp.provider as string | null) ?? raw.default_provider ?? DEFAULT_WORKER_POOL_CONFIG.provider);
+  const provider = (env.ORC_WORKER_PROVIDER ?? (wp.provider as string | null) ?? raw.default_provider
+    ?? env.ORC_MASTER_PROVIDER ?? (raw.master?.provider as string | null) ?? DEFAULT_WORKER_POOL_CONFIG.provider);
   const model = env.ORC_WORKER_MODEL ?? (wp.model as string | null) ?? DEFAULT_WORKER_POOL_CONFIG.model;
 
   if (!isSupportedProvider(provider)) {

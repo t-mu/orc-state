@@ -127,6 +127,14 @@ describe('loadWorkerPoolConfig', () => {
     expect(result.provider).toBe('claude');
   });
 
+  it('uses the configured master provider for an otherwise unconfigured pool, with Claude as the fresh-project default', () => {
+    expect(loadWorkerPoolConfig({ env: {}, settings: {} }).provider).toBe('claude');
+    expect(loadWorkerPoolConfig({ env: {}, settings: { master: { provider: 'gemini' } } }).provider).toBe('gemini');
+    expect(loadWorkerPoolConfig({ env: { ORC_MASTER_PROVIDER: 'codex' }, settings: {} }).provider).toBe('codex');
+    expect(loadWorkerPoolConfig({ env: {}, settings: { default_provider: 'claude', master: { provider: 'gemini' } } }).provider).toBe('claude');
+    expect(loadWorkerPoolConfig({ env: { ORC_MASTER_PROVIDER: 'gemini' }, settings: { worker_pool: { provider: 'codex' } } }).provider).toBe('codex');
+  });
+
   it('throws on invalid default_provider', () => {
     settings = {
       default_provider: 'notaprovider',
