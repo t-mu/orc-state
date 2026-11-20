@@ -22,6 +22,12 @@ STARTUP
 
 NOTIFICATIONS
 
+The coordinator sends MASTER_INPUT_REQUESTS reminders into this session when
+workers wait for input, repeating every five minutes while requests remain.
+Handle these promptly, even during other work. Messages may queue while you
+are busy: list_runs(state="waiting_input") before answering to verify the
+request is still pending. A reminder never authorizes an answer by itself.
+
 After any pause or user interaction, poll
 query_events(notifications_only=true, after_seq=<cursor>), set the cursor to
 last_seq, and call again while has_more is true. Then react:

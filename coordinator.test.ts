@@ -87,6 +87,33 @@ const DISPATCHABLE_TASK = {
 
 const COORDINATOR_PATH = fileURLToPath(new URL('./coordinator.ts', import.meta.url));
 
+describe('master input notifications', () => {
+  it('notifies the master on a pending worker question without waiting for a master poll', async () => {
+    const now = new Date().toISOString();
+    seedState(dir, {
+      tasks: [{ ...DISPATCHABLE_TASK, status: 'in_progress' }],
+      agents: [
+        { agent_id: 'master', provider: 'claude', role: 'master', status: 'running', session_handle: 'tmux:master', registered_at: now, last_status_change_at: now },
+        { agent_id: 'worker-1', provider: 'claude', role: 'worker', status: 'running', session_handle: 'tmux:worker-1', registered_at: now, last_heartbeat_at: now },
+      ],
+      claims: [{ run_id: 'run-question', task_ref: 'proj/fix-bug', agent_id: 'worker-1', state: 'in_progress',
+        input_state: 'awaiting_input', claimed_at: now, started_at: now, lease_expires_at: '2099-01-01T00:00:00Z' }],
+    });
+    appendSequencedEvent(dir, { ts: now, event: 'input_requested', actor_type: 'agent', actor_id: 'worker-1',
+      run_id: 'run-question', agent_id: 'worker-1', task_ref: 'proj/fix-bug', payload: { question: 'Which gate?', request_id: 'q1' } });
+    process.env.ORC_MAX_WORKERS = '0';
+    const send = vi.fn().mockResolvedValue('');
+    vi.doMock('./adapters/index.ts', () => makeAdapterMock({ send, heartbeatProbe: vi.fn().mockResolvedValue(true) }));
+    vi.doMock('./lib/runWorktree.ts', () => makeRunWorktreeMock());
+    const { tick } = await import('./coordinator.ts');
+    await tick();
+    await tick();
+    const notices = send.mock.calls.filter(([handle, text]) => handle === 'tmux:master' && String(text).startsWith('MASTER_INPUT_REQUESTS'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0][1]).toContain('run-question');
+  });
+});
+
 describe('worker session lifecycle', () => {
   it('requeues the task when ephemeral worker session launch fails', async () => {
     seedState(dir, {

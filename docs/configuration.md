@@ -163,6 +163,12 @@ The cockpit's settings dialog (the Project card's `[ SETTINGS ]`, [cockpit-desig
 
 These are the only supported keys. `set` rejects any other key; a key removed in 1.0 (`coordinator.run_inactive_timeout_ms`, `coordinator.run_inactive_escalate_ms`, `coordinator.session_start_max_attempts`, `coordinator.session_start_retry_delay_ms`) is ignored when stored, left out of `config list`/`get` (still shown by `config list --global` for the global scope), and can still be `unset`.
 
+The autonomous coordinator sends pending worker input-request identifiers into
+the running master's session on its next tick, then every five minutes until
+answered. A busy provider may queue the message. The master checks current
+waiting requests before replying; the durable request and event remain the
+source of truth. Failed delivery is retried on later ticks.
+
 ### Top level
 
 | Key | Default | Description |

@@ -45,6 +45,8 @@ import { deletePendingSessionStart, listPendingSessionStarts, savePendingSession
 import { inferPhaseTransitions, phaseInferenceClaims } from './lib/phaseInference.ts';
 import { latestHookActivityTs, readRunActivity, writeRunActivity } from './lib/runActivityStore.ts';
 import { RunSignals, type RunHookEvents } from './lib/runSignals.ts';
+import { MasterInputNotifier } from './lib/masterInputNotifier.ts';
+import { listWaitingInput } from './lib/waitingInput.ts';
 import { renderTemplate } from './lib/templateRender.ts';
 import { ACTIVE_PROJECT, assertProjectMode, ORC_PACKAGE_ROOT, STATE_DIR, EVENTS_FILE, WORKTREES_DIR, TARGET_REPO_ROOT } from './lib/paths.ts';
 import { flag, intFlag } from './lib/args.ts';
@@ -1716,6 +1718,8 @@ async function enforceInProgressLifecycle(
 
 // ── Tick ───────────────────────────────────────────────────────────────────
 
+const masterInputNotifier = new MasterInputNotifier();
+
 function reloadTickState(workerPoolConfig: WorkerPoolConfig): { agents: Agent[]; claims: Claim[]; backlog: unknown } {
   const claims = (readJson(STATE_DIR, 'claims.json') as { claims?: Claim[] }).claims ?? [];
   const agents = listCoordinatorAgents(STATE_DIR, workerPoolConfig);
@@ -1763,6 +1767,13 @@ async function tick() {
   await retireMasterIfDead(agents);
   checkMasterHealth(listCoordinatorAgents(STATE_DIR));
   ({ agents, claims } = reloadTickState(workerPoolConfig));
+  const master = agents.find((agent) => agent.role === 'master' && agent.status !== 'offline' && agent.status !== 'dead' && agent.session_handle);
+  try {
+    await masterInputNotifier.notify(master, listWaitingInput(STATE_DIR, claims),
+      (text) => getAdapter(master!.provider).send(master!.session_handle!, text));
+  } catch (error) {
+    log(`warning: master input notification failed: ${(error as Error).message}`);
+  }
 
   const attemptsByTask = buildAttemptCountLookup();
 
