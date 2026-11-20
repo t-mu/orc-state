@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fchmodSync, openSync, readFileSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, fstatSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,7 +49,9 @@ export function coordinatorStatus(stateDir: string): { running: boolean; pid: nu
 
 /** Start a detached coordinator and wait up to 2 s for its control API, not just its pid lock. */
 export async function spawnCoordinator(stateDir: string, projectId: string): Promise<number | null> {
-  const log = openSync(join(stateDir, 'coordinator.log'), 'a', 0o600);
+  const logPath = join(stateDir, 'coordinator.log');
+  const log = openSync(logPath, 'a', 0o600);
+  const logOffset = fstatSync(log).size;
   let child: ReturnType<typeof spawn>;
   try {
     fchmodSync(log, 0o600);
@@ -70,7 +72,14 @@ export async function spawnCoordinator(stateDir: string, projectId: string): Pro
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 200));
     if (spawnError) throw new ControlError('unavailable', `coordinator could not start: ${String(spawnError)}; check ${join(stateDir, 'coordinator.log')}`, 503);
-    if (child.exitCode != null || child.signalCode != null) return null;
+    if (child.exitCode != null || child.signalCode != null) {
+      let detail = `exited with ${child.signalCode ?? `code ${child.exitCode}`}`;
+      try {
+        const lines = readFileSync(logPath).subarray(logOffset).toString('utf8').trim().split('\n');
+        detail = ([...lines].reverse().find((line) => /\bERROR\b|Error:/.test(line)) || lines.at(-1) || detail).slice(0, 2_000);
+      } catch { /* the exit status and log path still explain where to look */ }
+      throw new ControlError('unavailable', `coordinator failed to start: ${detail}; check ${logPath}`, 503);
+    }
     const pid = findLiveCoordinator(stateDir)?.pid ?? null;
     if (!pid) continue;
     const remaining = deadline - Date.now();

@@ -68,6 +68,7 @@ describe('spawnCoordinator', () => {
 
   it('does not confirm a coordinator that takes its pid lock and exits before the control API is ready, and keeps its error log', async () => {
     stateDir = createTempStateDir('orc-coordinator-crash-');
+    writeFileSync(join(stateDir, 'coordinator.log'), 'Error: an older startup failed\n');
     const child = childProcess();
     spawnMock.mockImplementation((_file, _args, options: { stdio: [string, number, number] }) => {
       writeSync(options.stdio[2], 'control API unavailable: bind ENOTSUP\n');
@@ -78,7 +79,9 @@ describe('spawnCoordinator', () => {
       child.exitCode = 1;
       return Promise.reject(new Error('no endpoint'));
     });
-    expect(await spawnCoordinator(stateDir, 'p1')).toBeNull();
+    await expect(spawnCoordinator(stateDir, 'p1')).rejects.toMatchObject({
+      code: 'unavailable', message: expect.stringContaining('control API unavailable: bind ENOTSUP'),
+    });
     expect(health).toHaveBeenCalledTimes(1);
     expect(readFileSync(join(stateDir, 'coordinator.log'), 'utf8')).toContain('bind ENOTSUP');
   });

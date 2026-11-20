@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import { Server as NetServer } from 'node:net';
 import { join } from 'node:path';
@@ -23,6 +23,11 @@ import { credentialHash } from './sessionCredentials.ts';
 import { closeMemoryDb, storeDrawer } from './memoryStore.ts';
 import type { Claim } from '../types/claims.ts';
 import { normalizeWorkerEnv } from './workerRuntime.ts';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, chmodSync: vi.fn(fs.chmodSync) };
+});
 
 const exec = promisify(execFile);
 const repoRoot = join(import.meta.dirname, '..');
@@ -837,7 +842,7 @@ describe('local daemon control API', () => {
     expect(defaultSocketPath(join(dir, 'x'.repeat(120)))).toBe(path);
   });
 
-  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM'])('keeps persistent state and serves clients and workers when its filesystem rejects sockets (%s)', async (code) => {
+  it.each(['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EINVAL'])('keeps persistent state and serves clients and workers when its filesystem rejects sockets (%s)', async (code) => {
     await server.close();
     const listen = vi.spyOn(NetServer.prototype, 'listen').mockImplementationOnce(function (this: NetServer) {
       queueMicrotask(() => this.emit('error', Object.assign(new Error('shared filesystem cannot bind sockets'), { code })));
@@ -860,6 +865,38 @@ describe('local daemon control API', () => {
       expect(existsSync(join(dir, CONTROL_ENDPOINT_FILE))).toBe(false);
     } finally {
       listen.mockRestore();
+    }
+  });
+
+  it('closes the shared socket and falls back when chmod returns EINVAL after bind succeeds', async () => {
+    await server.close();
+    const preferred = defaultSocketPath(dir);
+    const chmod = vi.mocked(chmodSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(`EINVAL: invalid argument, chmod '${preferred}'`), { code: 'EINVAL' });
+    });
+    try {
+      server = await startControlServer(dir);
+      expect(server.endpoint.path).toBe(localSocketPath(dir));
+      expect(existsSync(preferred)).toBe(false);
+      expect(statSync(server.endpoint.path).mode & 0o777).toBe(0o600);
+      expect(await new ControlClient(dir).health()).toMatchObject({ protocol_version: CONTROL_PROTOCOL_VERSION });
+    } finally {
+      chmod.mockReset();
+    }
+  });
+
+  it('leaves no socket or descriptor when permissions fail on the local fallback too', async () => {
+    await server.close();
+    const failure = () => { throw Object.assign(new Error('chmod failed'), { code: 'EINVAL' }); };
+    const chmod = vi.mocked(chmodSync).mockImplementationOnce(failure).mockImplementationOnce(failure);
+    try {
+      await expect(startControlServer(dir)).rejects.toMatchObject({ code: 'EINVAL' });
+      expect(existsSync(defaultSocketPath(dir))).toBe(false);
+      expect(existsSync(localSocketPath(dir))).toBe(false);
+      expect(existsSync(join(dir, CONTROL_ENDPOINT_FILE))).toBe(false);
+      expect(existsSync(join(dir, CONTROL_TOKEN_FILE))).toBe(false);
+    } finally {
+      chmod.mockReset();
     }
   });
 

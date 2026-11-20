@@ -205,6 +205,14 @@ async function listenSocket(server: Server, path: string): Promise<void> {
     server.once('listening', onListening);
     server.listen(path);
   });
+  try {
+    chmodSync(path, 0o600);
+  } catch (error) {
+    // A successful bind does not imply socket permissions work on this
+    // filesystem. Close and remove this endpoint before trying a local one.
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    throw error;
+  }
 }
 
 export async function startControlServer(stateDir: string, options: ControlServerOptions = {}): Promise<ControlServer> {
@@ -620,7 +628,7 @@ export async function startControlServer(stateDir: string, options: ControlServe
   } catch (error) {
     // virtio-fs and other shared filesystems can store the databases but reject
     // Unix socket creation. Keep persistent state in place; only move the socket.
-    if (options.socketPath !== undefined || !['ENOTSUP', 'EOPNOTSUPP', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    if (options.socketPath !== undefined || !['ENOTSUP', 'EOPNOTSUPP', 'EPERM', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
     const fallback = localSocketPath(stateDir);
     if (fallback === socketPath) throw error;
     socketPath = fallback;
@@ -630,7 +638,6 @@ export async function startControlServer(stateDir: string, options: ControlServe
     try { terminals.reconcile(); } catch { /* next sweep retries; requests still report errors */ }
   }, 5_000);
   terminalSweep.unref();
-  chmodSync(socketPath, 0o600);
   const tokenPath = join(stateDir, CONTROL_TOKEN_FILE);
   writeFileSync(tokenPath, token, { mode: 0o600 });
   chmodSync(tokenPath, 0o600);
