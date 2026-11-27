@@ -559,3 +559,12 @@ Tmux brackets it when the application enabled bracketed paste. On tmux 3.7+ the 
 `-S` to preserve control bytes. Clients call
 `inputTerminal(id, lease, text, { kind: 'paste', signal? })` for explicit paste actions.
 Both paths retain the writer lease, input ordering, and existing 8192-character limit.
+
+### Input response idempotency
+
+Answering a durable request, clearing its current wait and appending the response event share
+one events-database transaction. A repeated identical answer returns the existing receipt,
+emits no new response event and leaves a newer request pending. A different answer to an
+answered request remains a conflict. Event replay also checks the response request ID against
+the latest durable request before clearing a wait. Event-only requests from older state
+remain supported.

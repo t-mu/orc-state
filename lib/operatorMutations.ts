@@ -3,7 +3,7 @@ import { getAgent, listAgents } from './agentRegistry.ts';
 import { failureTaskOutcome, setRunInputState } from './claimManager.ts';
 import { AGENT_ID_RE, TASK_TYPES } from './constants.ts';
 import { describeAutoTargetFailure, selectAutoTarget } from './dispatchPlanner.ts';
-import { appendSequencedEvent, queryEvents } from './eventLog.ts';
+import { appendSequencedEvent, queryEvents, withEventDbTransaction } from './eventLog.ts';
 import { withLock } from './lock.ts';
 import { storeDrawer, wingFromTaskRef } from './memoryStore.ts';
 import { ControlError } from './controlProtocol.ts';
@@ -357,61 +357,73 @@ export function respondInput(stateDir: string, { run_id, agent_id, response, act
   }
 
   if (request_id != null && typeof request_id !== 'string') throw new InputError('request_id must be a string');
-  const inputRequests = queryEvents(stateDir, {
-    event_type: 'input_requested',
-    run_id: run_id,
-    agent_id: agent_id,
+  return withEventDbTransaction(stateDir, (db) => {
+    const inputRequests = queryEvents(stateDir, {
+      event_type: 'input_requested',
+      run_id: run_id,
+      agent_id: agent_id,
+    });
+    const latestRequest = (request_id
+      ? [...inputRequests].reverse().find((event) => (event.payload as Record<string, unknown> | undefined)?.request_id === request_id)
+      : inputRequests.at(-1)) as unknown as Record<string, unknown> | undefined ?? null;
+    const latestRequestId = request_id ?? (latestRequest?.payload as Record<string, unknown> | undefined)?.request_id;
+    const storedRequest = db.prepare(`SELECT request_id, state FROM input_requests WHERE run_id = ?
+      ${typeof latestRequestId === 'string' ? 'AND request_id = ?' : ''} ORDER BY created_at DESC, rowid DESC LIMIT 1`)
+      .get(...(typeof latestRequestId === 'string' ? [run_id, latestRequestId] : [run_id])) as
+      { request_id: string; state: string } | undefined;
+    const messageId = bridgeInputResponse(stateDir, run_id, agent_id, response,
+      typeof latestRequestId === 'string' ? latestRequestId : null);
+    if (request_id && !messageId) throw new ConflictError('Input request is not pending for this run');
+    // Nothing to answer: an unknown run, or one that never asked. A run that asked and then ended keeps the event-only answer.
+    if (!messageId && !latestRequest) throw new ConflictError('Input request is not pending for this run');
+
+    // An identical retry returns its existing receipt without changing a newer wait or emitting an event.
+    if (storedRequest?.state === 'answered' && messageId) {
+      return { ok: true, run_id, agent_id, responded_by: effectiveActorId };
+    }
+    const pending = db.prepare("SELECT request_id FROM input_requests WHERE run_id = ? AND state = 'pending' ORDER BY rowid DESC LIMIT 1")
+      .get(run_id) as { request_id: string } | undefined;
+    const claim = readClaims(stateDir).claims.find((current) => current.run_id === run_id && current.agent_id === agent_id);
+    if (claim && ['claimed', 'in_progress'].includes(claim.state)
+      && (!pending || pending.request_id === storedRequest?.request_id)) {
+      setRunInputState(stateDir, run_id, agent_id, { inputState: null, responseRequestId: storedRequest?.request_id ?? null });
+    }
+
+    appendSequencedEvent(stateDir, {
+      ts: new Date().toISOString(),
+      event: 'input_response',
+      actor_type: effectiveActorId === 'human' ? 'human' : 'agent',
+      actor_id: effectiveActorId,
+      run_id: run_id,
+      task_ref: latestRequest?.task_ref as string | undefined,
+      agent_id: agent_id,
+      payload: {
+        response,
+        question: (latestRequest?.payload as Record<string, unknown> | undefined)?.question ?? null,
+        request_id: typeof latestRequestId === 'string' ? latestRequestId : null,
+        message_id: messageId,
+      },
+    } as import('../types/events.ts').OrcEventInput);
+
+    if (record_memory) {
+      const question = (latestRequest?.payload as Record<string, unknown> | undefined)?.question;
+      try {
+        storeDrawer(stateDir, {
+          wing: wingFromTaskRef((latestRequest?.task_ref as string | undefined) ?? ''),
+          hall: 'decisions', room: 'master-input',
+          content: `Q: ${typeof question === 'string' ? question : '(unknown)'}\nA: ${response}`,
+          importance: 7, sourceType: 'event', sourceRef: run_id,
+        });
+      } catch { /* memory system not initialized — silently skip */ }
+    }
+
+    return {
+      ok: true,
+      run_id,
+      agent_id,
+      responded_by: effectiveActorId,
+    };
   });
-  const latestRequest = (request_id
-    ? [...inputRequests].reverse().find((event) => (event.payload as Record<string, unknown> | undefined)?.request_id === request_id)
-    : inputRequests.at(-1)) as unknown as Record<string, unknown> | undefined ?? null;
-  const latestRequestId = request_id ?? (latestRequest?.payload as Record<string, unknown> | undefined)?.request_id;
-  const messageId = bridgeInputResponse(stateDir, run_id, agent_id, response,
-    typeof latestRequestId === 'string' ? latestRequestId : null);
-  if (request_id && !messageId) throw new ConflictError('Input request is not pending for this run');
-  // Nothing to answer: an unknown run, or one that never asked. A run that asked and then ended keeps the event-only answer.
-  if (!messageId && !latestRequest) throw new ConflictError('Input request is not pending for this run');
-
-  try {
-    setRunInputState(stateDir, run_id, agent_id, { inputState: null });
-  } catch {
-    // Allow master replies to be recorded even if the claim just completed.
-  }
-
-  appendSequencedEvent(stateDir, {
-    ts: new Date().toISOString(),
-    event: 'input_response',
-    actor_type: effectiveActorId === 'human' ? 'human' : 'agent',
-    actor_id: effectiveActorId,
-    run_id: run_id,
-    task_ref: latestRequest?.task_ref as string | undefined,
-    agent_id: agent_id,
-    payload: {
-      response,
-      question: (latestRequest?.payload as Record<string, unknown> | undefined)?.question ?? null,
-      request_id: typeof latestRequestId === 'string' ? latestRequestId : null,
-      message_id: messageId,
-    },
-  } as import('../types/events.ts').OrcEventInput);
-
-  if (record_memory) {
-    const question = (latestRequest?.payload as Record<string, unknown> | undefined)?.question;
-    try {
-      storeDrawer(stateDir, {
-        wing: wingFromTaskRef((latestRequest?.task_ref as string | undefined) ?? ''),
-        hall: 'decisions', room: 'master-input',
-        content: `Q: ${typeof question === 'string' ? question : '(unknown)'}\nA: ${response}`,
-        importance: 7, sourceType: 'event', sourceRef: run_id,
-      });
-    } catch { /* memory system not initialized — silently skip */ }
-  }
-
-  return {
-    ok: true,
-    run_id,
-    agent_id,
-    responded_by: effectiveActorId,
-  };
 }
 
 /** `POST /v1/operator` results by `op` (the shapes `applyOperatorMutation` returns). */

@@ -1,3 +1,4 @@
+import { withEventDbTransaction } from './eventLog.ts';
 import { withLock, lockPath } from './lock.ts';
 import { commitClaims } from './runStore.ts';
 import { readJson } from './stateReader.ts';
@@ -157,14 +158,17 @@ export function setRunInputState(
     inputState = null,
     requestedAt = null,
     source = 'worker_request',
+    responseRequestId,
   }: {
     inputState?: InputState;
     requestedAt?: string | null;
     /** What the wait is for (`awaiting_input` only). A provider prompt never relabels a pending worker request. */
     source?: InputSource;
+    /** A delayed response may clear only its own wait. */
+    responseRequestId?: string | null;
   } = {},
 ): Claim {
-  return withLock(lockPath(stateDir), () => {
+  return withLock(lockPath(stateDir), () => withEventDbTransaction(stateDir, (db) => {
     const claims = readJson(stateDir, 'claims.json') as ClaimsState;
     const claim = claims.claims.find((candidate) => candidate.run_id === runId);
     if (!claim) throw new Error(`Claim not found: ${runId}`);
@@ -179,6 +183,13 @@ export function setRunInputState(
       throw new Error(`requestedAt must be an ISO date-time string or null (got: ${String(requestedAt)})`);
     }
 
+    if (inputState === null && responseRequestId) {
+      const latest = db.prepare('SELECT request_id FROM input_requests WHERE run_id = ? ORDER BY rowid DESC LIMIT 1')
+        .get(runId) as { request_id: string } | undefined;
+      if (latest && latest.request_id !== responseRequestId) return claim;
+      if (claim.input_source === 'provider_prompt') return claim;
+    }
+
     const pendingWorkerRequest = claim.input_state === 'awaiting_input' && claim.input_source !== 'provider_prompt';
     claim.input_source = inputState !== 'awaiting_input' ? null
       : pendingWorkerRequest ? 'worker_request'
@@ -190,7 +201,7 @@ export function setRunInputState(
     commitClaims(stateDir, claims);
 
     return claim;
-  });
+  }));
 }
 
 /**

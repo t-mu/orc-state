@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { cleanupTempStateDir, createTempStateDir, seedProjectTasks, seedState } from '../test-fixtures/stateHelpers.ts';
 import { closeAllDatabases, initEventsDb, queryEvents, withEventDbTransaction } from './eventLog.ts';
+import { setRunInputState } from './claimStateManager.ts';
 import { bridgeInputRequest } from './messageBridge.ts';
 import { commitClaims } from './runStore.ts';
 import { ControlClient } from './controlClient.ts';
@@ -233,6 +234,30 @@ describe('master and operator mutations through the coordinator (task 232)', () 
     await expect(submitOperatorMutation(answer, { env: { ORC_MASTER_SECRET: 'session-master' }, requireProject: inProject, stateDir: dir }))
       .resolves.toMatchObject({ ok: true, responded_by: 'master' });
     expect(queryEvents(dir, { event_type: 'input_response' }).map((e) => e.actor_id)).toEqual(['human', 'master']);
+  });
+
+  it('an identical answer retry leaves a newer question pending and emits no duplicate event', async () => {
+    const worker = new ControlClient(dir, { credential: 'session-a' });
+    const operator = new ControlClient(dir);
+    const ask = (question: string) => worker.lifecycle({ op: 'input-request', run_id: 'run-a', agent_id: 'worker-a', question });
+    const a = await ask('Question A?');
+    const answer = { op: 'respond-input', run_id: 'run-a', agent_id: 'worker-a', response: 'Answer A', request_id: a.request_id! } as const;
+    await operator.operator(answer);
+    const b = await ask('Question B?');
+    setRunInputState(dir, 'run-a', 'worker-a', { inputState: 'awaiting_input' });
+    const before = queryEvents(dir, { event_type: 'input_response' });
+    await expect(operator.operator(answer)).resolves.toMatchObject({ ok: true });
+    expect(queryEvents(dir, { event_type: 'input_response' })).toEqual(before);
+    expect(readClaims(dir).claims[0]?.input_state).toBe('awaiting_input');
+    // Replaying A's original event cannot clear B either.
+    setRunInputState(dir, 'run-a', 'worker-a', { inputState: null, responseRequestId: a.request_id! });
+    expect(readClaims(dir).claims[0]?.input_state).toBe('awaiting_input');
+    const pending = await worker.lifecycle({ op: 'input-poll', run_id: 'run-a', agent_id: 'worker-a',
+      request_id: b.request_id!, request_seq: b.request_seq!, heartbeat: false });
+    expect(pending.response).toBeNull();
+    await operator.operator({ ...answer, request_id: b.request_id!, response: 'Answer B' });
+    expect(readClaims(dir).claims[0]?.input_state).toBeNull();
+    expect(queryEvents(dir, { event_type: 'input_response' })).toHaveLength(before.length + 1);
   });
 
   it('respond_input refuses a run that never asked instead of reporting a delivered answer', async () => {

@@ -2411,8 +2411,9 @@ export async function processTerminalRunEvents(events: ProcessableEvent[], worke
     }
 
     if (action.type === 'clear_input_state') {
+      const payload = event.payload as Record<string, unknown> | undefined;
       try {
-        setRunInputState(STATE_DIR, runId!, agentId, { inputState: null });
+        setRunInputState(STATE_DIR, runId!, agentId, { inputState: null, responseRequestId: typeof payload?.request_id === 'string' ? payload.request_id : null });
       } catch {
         // Ignore races with terminal events or cleaned-up claims.
       }
