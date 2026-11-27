@@ -144,7 +144,7 @@ export async function runFallbackWatch(options: WatchOptions): Promise<number | 
   let registryError: string | null = null;
   const unsubscribe = source.onUpdate((update) => {
     if (update.type === 'registry_error') registryError = update.error.message;
-    else if (update.type === 'added' || update.type === 'removed') registryError = null;
+    else if (update.type === 'registry_ok' || update.type === 'added' || update.type === 'removed') registryError = null;
   });
   source.start();
 

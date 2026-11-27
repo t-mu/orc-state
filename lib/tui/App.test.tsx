@@ -188,6 +188,9 @@ describe('sidebar App', () => {
     await settle();
     await settle(() => watcher.emit({ type: 'registry_error', error: new Error('registry unreadable') }));
     expect(plain(app.lastFrame())).toContain('registry error: registry unreadable');
+    await settle(() => watcher.emit({ type: 'registry_ok' }));
+    expect(plain(app.lastFrame())).not.toContain('registry error:');
+    expect(plain(app.lastFrame())).toContain('no registered projects');
   });
 
   it('does not re-render while the data is unchanged, and does when it changes', async () => {

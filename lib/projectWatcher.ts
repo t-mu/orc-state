@@ -32,7 +32,8 @@ export type ProjectWatchUpdate =
   | { type: 'connection'; project_id: string; connection: ProjectConnectionState; error: string | null }
   | { type: 'status'; project_id: string; status: StatusView }
   | { type: 'event'; project_id: string; row: EventRow }
-  | { type: 'registry_error'; error: Error };
+  | { type: 'registry_error'; error: Error }
+  | { type: 'registry_ok' };
 
 /** What the watcher needs from a project's client (`ControlClient` by default). */
 export type ProjectWatchClient = Pick<ControlClient, 'health' | 'status' | 'subscribe'>;
@@ -204,7 +205,10 @@ export class ProjectWatcher {
       }
       return;
     }
-    this.lastRegistryError = null;
+    if (this.lastRegistryError !== null) {
+      this.lastRegistryError = null;
+      this.emit({ type: 'registry_ok' });
+    }
     const seen = new Set<string>();
     for (const entry of entries) {
       seen.add(entry.id);

@@ -618,6 +618,11 @@ export function runApp(options: AppOptions): App {
       scheduleRender();
       return;
     }
+    if (update.type === 'registry_ok') {
+      registryError = null;
+      scheduleRender();
+      return;
+    }
     if (update.type === 'removed' || update.type === 'added') registryError = null;
     if (update.type === 'removed') {
       watched.delete(update.project_id);

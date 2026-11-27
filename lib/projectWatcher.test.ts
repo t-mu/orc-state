@@ -315,6 +315,28 @@ describe('ProjectWatcher', () => {
     expect(connection(w, 'a')).toBe('running');
   });
 
+  it('reports registry recovery once when the project set stays the same', async () => {
+    const a = await coordinator();
+    const entry = project('a', a);
+    let broken = false;
+    const updates: ProjectWatchUpdate[] = [];
+    const w = new ProjectWatcher({
+      registryPollMs: 10,
+      listProjects: () => { if (broken) throw new Error('disk I/O error'); return [entry()]; },
+    });
+    watcher = w;
+    w.onUpdate((update) => updates.push(update));
+    w.start();
+    await until(() => connection(w, 'a') === 'running');
+    broken = true;
+    await until(() => updates.some((update) => update.type === 'registry_error'));
+    broken = false;
+    await until(() => updates.some((update) => update.type === 'registry_ok'));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(updates.filter((update) => update.type === 'registry_ok')).toHaveLength(1);
+    expect(updates.filter((update) => update.type === 'added' || update.type === 'removed')).toHaveLength(1);
+  });
+
   it('a project whose client cannot be created is unreachable and does not stop the registry poll', async () => {
     const a = await coordinator();
     const registry = [project('bad', a)];

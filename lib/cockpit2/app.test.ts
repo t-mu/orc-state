@@ -347,6 +347,15 @@ async function attached(terminal: FakeTerminal, session = 'orc-master'): Promise
 }
 
 describe('runApp (fake tmux client)', () => {
+  it('clears a registry error notice after recovery with the same projects', async () => {
+    const { terminal, watcher } = start();
+    await attached(terminal);
+    watcher.emit({ type: 'registry_error', error: new Error('disk error') });
+    await waitForSidebar(terminal, 'registry error: disk error');
+    watcher.emit({ type: 'registry_ok' });
+    await waitFor(async () => !(await sidebarRows(terminal)).some((row) => row.includes('registry error:')));
+  });
+
   it('draws a pane\'s RGB colours as is by default and as xterm-256 indices with colorDepth 256', async () => {
     const rgbLine = (fake: FakeClient) => { fake.lines = [`${ESC}[38;2;255;0;0;48;2;0;0;255m$ hello from ${fake.target.session}${ESC}[0m`]; };
     const truecolor = start({ setup: rgbLine });

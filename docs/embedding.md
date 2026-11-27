@@ -139,3 +139,8 @@ same debounce and serialization as event-driven refreshes. It returns false for
 unknown, stopped, disconnected or retired projects. An in-flight refresh is followed
 by one coalesced refresh when new requests arrive. It never opens a second status
 request in parallel for that project.
+
+A `registry_ok` watcher update is emitted once when a failed registry read recovers,
+including when the registered project set is identical. Consumers clear their registry
+error notice on that update. Successful reads during normal operation emit no recovery
+update.

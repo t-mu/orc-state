@@ -89,7 +89,7 @@ function useSidebarModel(props: Required<Pick<AppProps, 'source' | 'stateDir' | 
   useEffect(() => {
     const unsubscribe = source.onUpdate((update) => {
       if (update.type === 'registry_error') registryError.current = update.error.message;
-      else if (update.type === 'added' || update.type === 'removed') registryError.current = null;
+      else if (update.type === 'registry_ok' || update.type === 'added' || update.type === 'removed') registryError.current = null;
       refresh.current();
     });
     refresh.current();
