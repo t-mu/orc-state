@@ -6,7 +6,7 @@ import {
   CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSIONS, CONTROL_TOKEN_FILE, ControlError, OPERATOR_TOKEN_FILE,
   OPERATOR_HEADER, PROTOCOL_HEADER, SESSION_HEADER,
   type AckState, type ControlEndpoint, type ControlErrorCode, type ControlResponse, type SessionTerminalView, type StreamFrame, type SubmitCommandRequest,
-  type TerminalFrame,
+  type TerminalFrame, type SessionOutputTail,
 } from './controlProtocol.ts';
 import type { ControlHealth } from './controlServer.ts';
 import type { DurableCommand } from './commandDelivery.ts';
@@ -435,6 +435,12 @@ export class ControlClient {
    */
   openAgentTerminal(agentId: string, options: CallOptions = {}): Promise<{ terminal: TerminalRecord }> {
     return this.call('POST', '/v1/terminals/provider', { agent_id: agentId }, options);
+  }
+
+  /** A bounded approved output source. Missing session is not_found; missing source is unavailable in the DTO. */
+  outputTail(sessionId: string, query: { maxBytes?: number } = {}, options: CallOptions = {}): Promise<SessionOutputTail> {
+    const suffix = query.maxBytes === undefined ? '' : `?max_bytes=${query.maxBytes}`;
+    return this.call('GET', `/v1/sessions/${encodeURIComponent(sessionId)}/output-tail${suffix}`, undefined, options);
   }
 
   /** Running sessions; `terminal_id` is null for one with no terminal to stream (`app:` sessions). */

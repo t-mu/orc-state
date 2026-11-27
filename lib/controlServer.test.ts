@@ -569,6 +569,7 @@ describe('local daemon control API', () => {
     const version = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
     const operator = await new ControlClient(dir).health();
     expect(operator).toEqual({
+      features: ['session_output_tail_v1'],
       version, protocol_version: CONTROL_PROTOCOL_VERSION, protocol_versions: [1, CONTROL_PROTOCOL_VERSION], schema_version: RUNTIME_SCHEMA_VERSION,
       schemas: { events: RUNTIME_SCHEMA, runtime: PROJECT_TASK_SCHEMA },
       started_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), code_root: ORC_PACKAGE_ROOT, code_mtime: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),
@@ -927,5 +928,33 @@ describe('local daemon control API', () => {
     } finally {
       listen.mockRestore();
     }
+  });
+});
+
+describe('session output-tail extension', () => {
+  it('advertises support and permits operators and masters, including unavailable sources', async () => {
+    const operator = new ControlClient(dir);
+    expect((await operator.health()).features).toContain('session_output_tail_v1');
+    mkdirSync(join(dir, 'pty-logs'), { recursive: true });
+    writeFileSync(join(dir, 'pty-logs', 'worker-a.log'), 'earlier session\ncurrent output');
+    expect(await operator.outputTail('session-a', { maxBytes: 6 })).toMatchObject({
+      availability: 'unavailable',
+    });
+    withEventDbTransaction(dir, (db) => db.prepare("UPDATE sessions SET transport = 'app-server' WHERE session_id = 'session-a'").run());
+    expect(await operator.outputTail('session-a', { maxBytes: 6 })).toMatchObject({
+      availability: 'available', source_scope: 'agent', text: 'output', truncated: true,
+    });
+    const master = new ControlClient(dir, { credential: 'session-master' });
+    expect((await master.outputTail('session-b')).availability).toBe('unavailable');
+    await expect(master.outputTail('vanished')).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('refuses workers, wrong-project credentials, traversal and path parameters', async () => {
+    await expect(new ControlClient(dir, { credential: 'session-a' }).outputTail('session-master'))
+      .rejects.toMatchObject({ code: 'forbidden' });
+    await expect(new ControlClient(dir, { credential: 'other-project-secret' }).outputTail('session-a'))
+      .rejects.toMatchObject({ code: 'unauthenticated' });
+    await expect(new ControlClient(dir).outputTail('../operator.token')).rejects.toMatchObject({ code: 'not_found' });
+    await expect(new ControlClient(dir).outputTail('session-a', { maxBytes: 262145 })).rejects.toMatchObject({ code: 'bad_request' });
   });
 });

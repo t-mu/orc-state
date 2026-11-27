@@ -106,6 +106,22 @@ export interface SessionTerminalView {
   capabilities: SessionCapabilities;
 }
 
+/** Bounded agent output, never a complete provider conversation or transcript. */
+export interface SessionOutputTail {
+  session_id: string;
+  availability: 'available' | 'unavailable';
+  source_scope: 'agent' | 'session' | null;
+  text: string;
+  truncated: boolean;
+  observed_at: string;
+  source: {
+    size_bytes: number;
+    modified_at: string;
+    bytes_read: number;
+    changed_during_read: boolean;
+  } | null;
+}
+
 export interface SubmitCommandRequest {
   run_id: string;
   recipient_session_id: string;

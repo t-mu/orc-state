@@ -53,6 +53,7 @@ afterEach(async () => {
 /** Every request/response method, called with the per-call options as its last argument. */
 const METHODS: Array<[string, (client: ControlClient, options: CallOptions) => Promise<unknown>]> = [
   ['health', (c, o) => c.health(o)],
+  ['outputTail', (c, o) => c.outputTail('session-a', {}, o)],
   ['snapshot', (c, o) => c.snapshot(o)],
   ['runs', (c, o) => c.runs({}, o)],
   ['status', (c, o) => c.status({}, o)],

@@ -35,6 +35,8 @@ import { readScoutReport } from './scouts.ts';
 import { applyStopCheck } from './stopCheck.ts';
 import { DEFAULT_WAKE_UP_BUDGET, isWakeUpBudget, readMemoryWakeUp, readRunReviews } from './projectReads.ts';
 
+import { sessionOutputTail } from './sessionOutputTail.ts';
+
 const MAX_BODY_BYTES = 1024 * 1024;
 /** A whole backlog directory travels as text in one import request. */
 const MAX_IMPORT_BODY_BYTES = 32 * 1024 * 1024;
@@ -66,6 +68,8 @@ export interface ControlHealth extends CodeIdentity {
   /** Per database: the schema this coordinator writes and the oldest code that can read it. */
   schemas: SchemaSupport;
   started_at: string;
+  /** Optional additive extensions; absence means unsupported. */
+  features?: string[];
 }
 
 /** The schemas this code writes, as a coordinator records them in its pid lock, control endpoint and `/v1/health`. */
@@ -229,6 +233,7 @@ export async function startControlServer(stateDir: string, options: ControlServe
     protocol_versions: CONTROL_PROTOCOL_VERSIONS,
     schema_version: RUNTIME_SCHEMA_VERSION,
     schemas: codeSchemaSupport(),
+    features: ['session_output_tail_v1'],
     started_at: new Date().toISOString(),
     ...captureCodeIdentity(options.codeRoot),
   };
@@ -468,6 +473,16 @@ export async function startControlServer(stateDir: string, options: ControlServe
     }
     // A terminal (a worker's provider session, or a shell the coordinator starts outside any sandbox) is never a worker's to open.
     if (url.pathname.startsWith('/v1/terminals/') || url.pathname === '/v1/sessions') projectReader(req);
+    const outputRoute = /^\/v1\/sessions\/([^/]+)\/output-tail$/.exec(url.pathname);
+    if (req.method === 'GET' && outputRoute) {
+      projectReader(req);
+      for (const key of url.searchParams.keys()) {
+        if (key !== 'max_bytes') throw new ControlError('bad_request', 'Only max_bytes is accepted', 400);
+      }
+      const raw = url.searchParams.get('max_bytes');
+      if (raw !== null && !/^\d+$/.test(raw)) throw new ControlError('bad_request', 'max_bytes must be an integer', 400);
+      return ok(await sessionOutputTail(stateDir, decodeURIComponent(outputRoute[1]), raw === null ? undefined : Number(raw)));
+    }
     if (req.method === 'GET' && url.pathname === '/v1/sessions') return ok({ sessions: terminals.sessions() });
     if (req.method === 'POST' && url.pathname === '/v1/terminals/provider') {
       // By run (a worker's session) or by agent (any agent's running session, the master and scouts included).

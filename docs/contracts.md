@@ -270,6 +270,7 @@ A coordinator that holds the pid lock but does not answer gets a retryable `unav
 | `GET`, `POST` | `/v1/messages` | `running` session | **Experimental.** `GET`: mailbox `{ messages }` (`include_consumed=1`). `POST`: send `{ run_id, recipient_session_id \| recipient_agent_id, idempotency_key, kind, text }` (exactly one recipient, else `bad_request`; an agent resolves to its running session, else `conflict`) → `202 { message }`. Kinds: `message`, `question`, `review_request` (needs artifact refs), `feedback`, `result` (needs parent id) |
 | `POST` | `/v1/messages/<id>/consume` | `running` session | **Experimental.** → `{ message }` |
 | `POST` | `/v1/terminals/provider`, `/v1/terminals/shell` | master, operator | `{ run_id }` → `{ terminal }` (tmux provider view / worktree shell outside any sandbox); id `provider:<session_id>` / `shell:<session_id>` of the run's latest session; a run with no session gets `conflict`. A newer session retires the old id. `provider` takes `{ agent_id }` instead of `run_id` (exactly one, else `400`): the provider terminal of that agent's latest session when it is `running` (a worker, a scout or the master; a session with no run has `run_id: null` and `worktree_path: ''`); an unknown agent or one whose latest session is not running → `404 not_found`; a non-tmux session → `409 conflict`. Opening never resizes the pane |
+| `GET` | `/v1/sessions/<session_id>/output-tail` | master, operator | Bounded approved output, optional `max_bytes` (default 65536, maximum 262144); see output-tail contract below |
 | `GET` | `/v1/sessions` | master, operator | `{ sessions: [{ session_id, agent_id, run_id, provider, transport, state, state_reason, terminal_id, writer, capabilities }] }`, every session not `offline` (`running`, `recoverable`, `unknown`) with why it is in that state; `terminal_id` (`provider:<session_id>`, for run-less master and scout sessions too) is null when there is no live tmux terminal (`app:` sessions); `writer` is `{ owner_id, expires_at }` of the live input lease, or null; `capabilities` is the session's row of the [session capability table](./adapters.md#session-capabilities) |
 | `GET` | `/v1/terminals/<id>/stream?columns=&rows=&lease_id=` | master, operator | NDJSON `{type:'snapshot',screen,cursor_x,cursor_y,columns,rows}` first, then `{type:'output',data}` (base64 pane bytes) and `{type:'heartbeat'}`, `{type:'exit',reason}` last; no reconnect, the viewer reopens. One `tmux -C` client per viewed terminal, shared by its viewers and stopped with the last. The size is applied for the `lease_id` holder, or the first viewer when no one holds the lease. A `provider:` id opens without a prior `POST`; a session with no terminal gets `not_found` |
 | `POST` | `/v1/terminals/<id>/lease`, `/v1/terminals/<id>/input`, `/v1/terminals/<id>/resize` | master, operator (input/resize need the lease) | `{ action: 'acquire'\|'takeover', owner_id, ttl_ms? }` → `{ lease_id, expires_at }` (`ttl_ms` 1000–120000, default 30000; `acquire` on a live lease is `409 conflict` naming its owner; `takeover`, operator only, replaces it and the old holder gets `403`); `{ action: 'renew'\|'release', lease_id }`; renew and input extend the lease by its own `ttl_ms`. Input `{ lease_id, data }` (≤ 8192 chars) checks the lease in a short transaction, then sends it outside the transaction as one tmux command list (`tmux source-file -`), which a coordinator send never splits, and answers once sent; concurrent input requests may arrive out of order, so a caller sends one at a time per terminal (`ControlClient.inputTerminal` queues them per terminal: [terminal-streaming.md](terminal-streaming.md)). `{ lease_id, columns, rows }` resizes. A coordinator send never waits for the lease: it holds a `terminal_send` row in `control_leases` meanwhile, and operator input then gets a retryable `409 busy` |
@@ -514,3 +515,23 @@ With `--json`, `task-cancel`, `task-reset`, `task-unblock`, `task-mark-done`, `d
 7. **Event compliance**: events satisfy `schemas/event.schema.json` and `lib/eventValidation.ts`; `seq` strictly increases.
 8. **Lease enforcement**: no expired claim stays `claimed`/`in_progress` outside the finalize window.
 9. **Write exclusivity**: state changes only through `orc` commands, MCP tools or the coordinator; one coordinator owns a project's writes at a time.
+
+
+### Session output tail
+
+Health advertises `session_output_tail_v1` in optional `features`. Older health responses omit it.
+A missing session on a supported server is `not_found` and calls for refreshing session listings.
+An existing session without an approved readable source returns `availability: unavailable`, empty
+text and null source metadata. Only the server resolves the log. Path parameters and unknown query
+fields cannot select a file.
+
+`ControlClient.outputTail(sessionId, { maxBytes? }, callOptions?)` returns `SessionOutputTail`.
+Current tmux and app-server logs use `source_scope: agent` and may contain earlier sessions.
+The result is a bounded log excerpt. It makes no claim of complete session history.
+The server reads at most `max_bytes` using positioned asynchronous reads, discards incomplete UTF-8
+at the boundaries, and limits the resulting UTF-8 text to the same byte maximum.
+`source` reports the opened file's initial `size_bytes`, `modified_at`, actual `bytes_read`,
+and `changed_during_read`. An append, truncation or rotation may change the source during the read.
+The response describes the opened file and does not follow a replacement file or retry indefinitely.
+`truncated` records omitted prefix, short reads, or text shortened to the output bound.
+`observed_at` is the response observation time. No persistence schema changes are required.
