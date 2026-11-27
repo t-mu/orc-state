@@ -157,7 +157,7 @@ describe('TerminalStreams', () => {
     connection.emit('after');
     expect(first.frames.map((frame) => frame.type)).toEqual(['snapshot', 'output', 'output']);
     expect(second.frames.map((frame) => frame.type)).toEqual(['snapshot', 'output']);
-    expect(second.frames[1]).toEqual({ type: 'output', data: Buffer.from('after').toString('base64') });
+    expect(second.frames[1]).toEqual({ type: 'output', data: Buffer.from('after').toString('base64'), sequence: 2 });
     streams.close();
   });
 

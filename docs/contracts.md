@@ -535,3 +535,27 @@ and `changed_during_read`. An append, truncation or rotation may change the sour
 The response describes the opened file and does not follow a replacement file or retry indefinitely.
 `truncated` records omitted prefix, short reads, or text shortened to the output bound.
 `observed_at` is the response observation time. No persistence schema changes are required.
+
+### Terminal snapshot and input extensions
+
+Health features `terminal_modes_v1`, `terminal_paste_v1` and `terminal_snapshot_sequence_v1`
+advertise additive terminal behavior. Snapshots include `modes.version: 1`,
+`alternate_screen`, `app_cursor`, `app_keypad`, `bracketed_paste`, `focus_events`,
+and individual `mouse` tracking/encoding flags. A null value means unknown.
+Tmux 3.2 exposes alternate, cursor/keypad and mouse formats. Bracketed paste uses
+`bracket_paste_flag` when available. Focus reporting uses `pane_private_modes` when available.
+Older versions report null for these missing formats. When alternate screen is active,
+`normal_screen` supplies the saved normal screen for clients restoring both buffers.
+
+Snapshot and live output use the same ordered tmux control connection. The broker discards
+pre-capture output for the attaching viewer, sends the snapshot at `sequence`, then sends
+output with strictly greater sequence numbers. Sequences belong to one connection and reset
+on reconnect. Each viewer gets its own capture barrier. Existing frame fields remain valid.
+
+Terminal input accepts optional `kind: keys | paste` (default keys).
+Keys send literal text through `send-keys -l` and recognized controls as tmux keys.
+Paste sends the entire string, including newlines, through one buffer with `paste-buffer -p`.
+Tmux brackets it when the application enabled bracketed paste. On tmux 3.7+ the broker adds
+`-S` to preserve control bytes. Clients call
+`inputTerminal(id, lease, text, { kind: 'paste', signal? })` for explicit paste actions.
+Both paths retain the writer lease, input ordering, and existing 8192-character limit.

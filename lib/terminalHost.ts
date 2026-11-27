@@ -5,12 +5,14 @@
  * or the terminal ends, every viewer gets an `exit` frame and reopens.
  * tmux control mode (`tmux -C`) is the only backend.
  */
-import type { TerminalFrame } from './controlProtocol.ts';
+import type { TerminalFrame, TerminalModes } from './controlProtocol.ts';
 
-export interface TerminalSnapshot { screen: string; cursor_x: number; cursor_y: number; columns: number; rows: number }
+export interface TerminalSnapshot { screen: string; cursor_x: number; cursor_y: number; columns: number; rows: number; modes?: TerminalModes; normal_screen?: string }
 
 /** A live connection to one terminal's output. Callbacks never fire after `stop()`. */
 export interface TerminalConnection {
+  /** Snapshot ordered on this output connection. Resolves before post-capture output callbacks. */
+  snapshot?(): Promise<TerminalSnapshot>;
   onOutput(listener: (data: Buffer) => void): void;
   /** The window's size changed (tmux `%layout-change`). */
   onResize(listener: (columns: number, rows: number) => void): void;
@@ -138,7 +140,7 @@ export class TmuxControlParser<E extends TmuxControlEvent | TmuxControlReplyEven
   }
 }
 
-interface Entry { connection: TerminalConnection; viewers: Set<TerminalViewer>; timer: NodeJS.Timeout }
+interface Entry { connection: TerminalConnection; viewers: Set<TerminalViewer>; timer: NodeJS.Timeout; sequence: number }
 
 /** How often a viewed terminal is checked: a provider pane kept by `remain-on-exit` dies without `%exit`. */
 const DEFAULT_LIVENESS_MS = 1_000;
@@ -155,24 +157,33 @@ export class TerminalStreams {
 
   viewers(handle: string): number { return this.entries.get(handle)?.viewers.size ?? 0; }
 
-  /**
-   * Adds a viewer: it gets a `snapshot` frame now and `output` frames after it.
-   * The snapshot is read synchronously, so no output is delivered between the
-   * two. Output already queued in the client's pipe when the snapshot is taken
-   * still arrives after it and may repeat a few bytes the snapshot shows; the
-   * redraw after sizing corrects that. Returns the function that removes this viewer.
-   */
+  /** Adds a viewer at a capture barrier on the same ordered control connection. */
   open(handle: string, viewer: TerminalViewer): () => void {
-    let entry = this.entries.get(handle);
-    if (!entry) entry = this.start(handle);
-    try {
-      viewer.send({ type: 'snapshot', ...this.source.snapshot(handle) });
-    } catch (error) {
-      if (entry.viewers.size === 0) this.stop(handle);
-      throw error;
+    const entry = this.entries.get(handle) ?? this.start(handle);
+    let ready = false;
+    let closed = false;
+    const gated: TerminalViewer = {
+      send: (frame) => { if (ready || frame.type === 'exit') viewer.send(frame); },
+      end: () => { closed = true; viewer.end(); },
+    };
+    const deliver = (snapshot: TerminalSnapshot): void => {
+      if (closed) return;
+      viewer.send({ type: 'snapshot', ...snapshot, sequence: entry.sequence });
+      ready = true;
+    };
+    entry.viewers.add(gated);
+    if (entry.connection.snapshot) {
+      void entry.connection.snapshot().then(deliver, () => {
+        if (closed) return;
+        viewer.send({ type: 'exit', reason: 'snapshot unavailable' });
+        gated.end();
+        this.leave(handle, gated);
+      });
+    } else {
+      try { deliver(this.source.snapshot(handle)); }
+      catch (error) { this.leave(handle, gated); throw error; }
     }
-    entry.viewers.add(viewer);
-    return () => this.leave(handle, viewer);
+    return () => { closed = true; this.leave(handle, gated); };
   }
 
   private start(handle: string): Entry {
@@ -182,10 +193,10 @@ export class TerminalStreams {
       if (!this.source.alive(handle)) this.end(handle, 'terminal exited');
     }, this.livenessMs);
     timer.unref();
-    const entry: Entry = { connection, viewers, timer };
+    const entry: Entry = { connection, viewers, timer, sequence: 0 };
     this.entries.set(handle, entry);
     connection.onOutput((data) => {
-      const frame: TerminalFrame = { type: 'output', data: data.toString('base64') };
+      const frame: TerminalFrame = { type: 'output', data: data.toString('base64'), sequence: ++entry.sequence };
       for (const viewer of viewers) viewer.send(frame);
     });
     let size = '';

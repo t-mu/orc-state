@@ -569,7 +569,7 @@ describe('local daemon control API', () => {
     const version = (JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as { version: string }).version;
     const operator = await new ControlClient(dir).health();
     expect(operator).toEqual({
-      features: ['session_output_tail_v1'],
+      features: ['session_output_tail_v1', 'terminal_modes_v1', 'terminal_paste_v1', 'terminal_snapshot_sequence_v1'],
       version, protocol_version: CONTROL_PROTOCOL_VERSION, protocol_versions: [1, CONTROL_PROTOCOL_VERSION], schema_version: RUNTIME_SCHEMA_VERSION,
       schemas: { events: RUNTIME_SCHEMA, runtime: PROJECT_TASK_SCHEMA },
       started_at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), code_root: ORC_PACKAGE_ROOT, code_mtime: expect.stringMatching(/^\d{4}-\d\d-\d\dT/),

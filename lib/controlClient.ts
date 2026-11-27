@@ -6,7 +6,7 @@ import {
   CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSIONS, CONTROL_TOKEN_FILE, ControlError, OPERATOR_TOKEN_FILE,
   OPERATOR_HEADER, PROTOCOL_HEADER, SESSION_HEADER,
   type AckState, type ControlEndpoint, type ControlErrorCode, type ControlResponse, type SessionTerminalView, type StreamFrame, type SubmitCommandRequest,
-  type TerminalFrame, type SessionOutputTail,
+  type TerminalFrame, type SessionOutputTail, type TerminalInputKind,
 } from './controlProtocol.ts';
 import type { ControlHealth } from './controlServer.ts';
 import type { DurableCommand } from './commandDelivery.ts';
@@ -487,9 +487,9 @@ export class ControlClient {
    * `busy`, joins the back of the queue: to keep order, queue nothing else until it settles.
    * The timeout counts from the send; aborting a queued call rejects it at once, unsent.
    */
-  inputTerminal(terminalId: string, leaseId: string, data: string, options: CallOptions = {}): Promise<void> {
+  inputTerminal(terminalId: string, leaseId: string, data: string, options: CallOptions & { kind?: TerminalInputKind } = {}): Promise<void> {
     const previous = this.inputQueues.get(terminalId) ?? Promise.resolve();
-    const sent = previous.then(() => this.call<void>('POST', `/v1/terminals/${encodeURIComponent(terminalId)}/input`, { lease_id: leaseId, data }, options));
+    const sent = previous.then(() => this.call<void>('POST', `/v1/terminals/${encodeURIComponent(terminalId)}/input`, { lease_id: leaseId, data, ...(options.kind ? { kind: options.kind } : {}) }, options));
     const tail = sent.catch(() => undefined);
     this.inputQueues.set(terminalId, tail);
     void tail.then(() => { if (this.inputQueues.get(terminalId) === tail) this.inputQueues.delete(terminalId); });

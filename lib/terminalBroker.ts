@@ -1,17 +1,19 @@
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type Database from 'better-sqlite3';
 import { tmuxSessionName, tmuxSocketName } from '../adapters/tmux.ts';
-import { ControlError, type SessionTerminalView, type TerminalWriter } from './controlProtocol.ts';
+import { ControlError, type SessionTerminalView, type TerminalWriter, type TerminalInputKind, type TerminalModes } from './controlProtocol.ts';
 import { withEventDb, withEventDbTransaction } from './eventLog.ts';
 import { sessionCapabilities } from './sessionCapabilities.ts';
 import { getRunWorktree } from './runWorktree.ts';
 import {
-  TerminalStreams, TmuxControlParser,
+  TerminalStreams,
   type TerminalConnection, type TerminalSnapshot, type TerminalSource, type TerminalViewer,
 } from './terminalHost.ts';
+
+import { TmuxControlClient, quoteTmuxArgument, pasteNeedsRawFlag } from './cockpit2/tmuxControl.ts';
 
 export type TerminalKind = 'provider' | 'shell';
 /**
@@ -44,7 +46,7 @@ export interface TerminalDriver extends TerminalSource {
   startShell(handle: string, cwd: string, logPath: string): boolean;
   alive(handle: string): boolean;
   /** Called outside any database transaction; resolves once the terminal has the input. */
-  input(handle: string, data: string): Promise<void>;
+  input(handle: string, data: string, kind?: TerminalInputKind): Promise<void>;
   resize(handle: string, columns: number, rows: number): void;
   stop(handle: string): void;
 }
@@ -110,11 +112,16 @@ function tmuxQuote(arg: string): string {
 
 /**
  * The tmux commands, one per line, that send `data` to `target`: runs of keys
- * as one `send-keys`, text pasted (bracketed) through `buffer`. Fed to
+ * as one `send-keys`, literal text as `send-keys -l`, and explicit pastes through `buffer`. Fed to
  * `tmux source-file -`, so any size takes one spawn and runs as one command
  * list, which nothing another tmux client sends can split.
  */
-export function terminalInputScript(target: string, buffer: string, data: string): string {
+export function terminalInputScript(target: string, buffer: string, data: string, kind: TerminalInputKind = 'keys', rawPaste = false): string {
+  if (kind === 'paste') return [
+    `set-buffer -b ${tmuxQuote(buffer)} -- ${quoteTmuxArgument(data)}`,
+    `paste-buffer -d -p${rawPaste ? ' -S' : ''} -b ${tmuxQuote(buffer)} -t ${tmuxQuote(target)}`,
+    '',
+  ].join('\n');
   const lines: string[] = [];
   let keys: string[] = [];
   const flush = (): void => {
@@ -124,11 +131,28 @@ export function terminalInputScript(target: string, buffer: string, data: string
   for (const token of terminalInputTokens(data)) {
     if (token.key) { keys.push(tmuxQuote(token.key)); continue; }
     flush();
-    lines.push(`set-buffer -b ${tmuxQuote(buffer)} -- ${tmuxQuote(token.text!)}`,
-      `paste-buffer -d -p -b ${tmuxQuote(buffer)} -t ${tmuxQuote(target)}`);
+    lines.push(`send-keys -l -t ${tmuxQuote(target)} -- ${quoteTmuxArgument(token.text!)}`);
   }
   flush();
   return `${lines.join('\n')}\n`;
+}
+
+const SNAPSHOT_FORMAT = ['cursor_x', 'cursor_y', 'pane_width', 'pane_height', 'alternate_on',
+  'keypad_cursor_flag', 'keypad_flag', 'bracket_paste_flag', 'pane_private_modes',
+  'mouse_standard_flag', 'mouse_button_flag', 'mouse_all_flag', 'mouse_sgr_flag', 'mouse_utf8_flag']
+  .map((name) => `#{${name}}`).join('|');
+
+/** Empty tmux expansions mean unsupported, not disabled. */
+function parseTerminalSnapshot(metadata: string, screen: string, normal: string): TerminalSnapshot {
+  const values = metadata.split('|');
+  const flag = (index: number): boolean | null => values[index] === '1' ? true : values[index] === '0' ? false : null;
+  const modes: TerminalModes = {
+    version: 1, alternate_screen: flag(4), app_cursor: flag(5), app_keypad: flag(6), bracketed_paste: flag(7),
+    focus_events: values[8] ? values[8].split(',').includes('1004') : null,
+    mouse: { standard: flag(9), button: flag(10), any: flag(11), sgr: flag(12), utf8: flag(13) },
+  };
+  return { screen, cursor_x: Number(values[0]), cursor_y: Number(values[1]), columns: Number(values[2]), rows: Number(values[3]),
+    modes, ...(modes.alternate_screen ? { normal_screen: normal } : {}) };
 }
 
 /** The same private tmux server as the provider adapter, with distinct shell names. */
@@ -168,10 +192,10 @@ export class TmuxTerminalDriver implements TerminalDriver {
 
   snapshot(handle: string): TerminalSnapshot {
     try {
-      const [x, y, columns, rows] = this.run(['display-message', '-p', '-t', this.target(handle),
-        '#{cursor_x} #{cursor_y} #{pane_width} #{pane_height}']).trim().split(' ').map(Number);
+      const metadata = this.run(['display-message', '-p', '-t', this.target(handle), SNAPSHOT_FORMAT]).trim();
       const screen = this.run(['capture-pane', '-e', '-p', '-t', this.target(handle)]);
-      return { screen, cursor_x: x, cursor_y: y, columns, rows };
+      const normal = this.run(['capture-pane', '-a', '-q', '-e', '-p', '-t', this.target(handle)]);
+      return parseTerminalSnapshot(metadata, screen, normal);
     } catch {
       throw new ControlError('unavailable', 'Terminal is not running', 503);
     }
@@ -182,50 +206,32 @@ export class TmuxTerminalDriver implements TerminalDriver {
    * client from resizing the window; only `resize()` sizes it.
    */
   connect(handle: string): TerminalConnection {
-    const env = { ...process.env };
-    delete env.TMUX;
-    delete env.TMUX_PANE;
-    const child = spawn(process.env.ORC_TMUX_BIN ?? 'tmux',
-      ['-L', tmuxSocketName(this.stateDir), '-C', 'attach-session', '-f', 'ignore-size', '-t', `=${this.name(handle)}`],
-      { env, stdio: ['pipe', 'pipe', 'ignore'] });
-    const parser = new TmuxControlParser();
-    const outputs: Array<(data: Buffer) => void> = [];
-    const resizes: Array<(columns: number, rows: number) => void> = [];
-    const exits: Array<(reason: string) => void> = [];
-    let done = false;
-    const exit = (reason: string): void => {
-      if (done) return;
-      done = true;
-      for (const listener of exits) listener(reason);
-    };
-    child.stdout.on('data', (chunk: Buffer) => {
-      for (const event of parser.push(chunk)) {
-        if (done) return;
-        if (event.type === 'output') for (const listener of outputs) listener(event.data);
-        else if (event.type === 'resize') for (const listener of resizes) listener(event.columns, event.rows);
-        else exit(event.reason);
-      }
+    const client = new TmuxControlClient({
+      tmuxBinary: process.env.ORC_TMUX_BIN ?? 'tmux', socket: tmuxSocketName(this.stateDir),
+      session: this.name(handle), ignoreSize: true,
     });
-    child.stdin.on('error', () => { /* the client already exited; 'close' reports it */ });
-    child.on('error', (error) => exit(`control client failed: ${error.message}`));
-    child.on('close', () => exit('control client closed'));
     return {
-      onOutput: (listener) => { outputs.push(listener); },
-      onResize: (listener) => { resizes.push(listener); },
-      onExit: (listener) => { exits.push(listener); },
-      stop: () => {
-        if (done && child.exitCode !== null) return;
-        done = true;
-        child.stdin.end();
-        child.kill();
+      snapshot: async () => {
+        // These commands are written together and their replies are ordered with pane output.
+        const [metadata, screen, normal] = await Promise.all([
+          client.command(`display-message -p -t ${this.target(handle)} '${SNAPSHOT_FORMAT}'`),
+          client.capture(this.target(handle)),
+          client.capture(this.target(handle), { saved: true }),
+        ]);
+        return parseTerminalSnapshot(metadata[0] ?? '', screen.join('\n') + '\n', normal.join('\n'));
       },
+      onOutput: (listener) => { client.on('output', (_pane, bytes) => listener(bytes)); },
+      onResize: (listener) => { client.on('resize', listener); },
+      onExit: (listener) => { client.on('exit', listener); },
+      stop: () => client.close(),
     };
   }
 
   /** One asynchronous tmux spawn per call, whatever the input holds; the commands go over stdin. */
-  input(handle: string, data: string): Promise<void> {
+  input(handle: string, data: string, kind: TerminalInputKind = 'keys'): Promise<void> {
     if (!data) return Promise.resolve();
-    const script = terminalInputScript(this.target(handle), `${this.name(handle)}-input`, data);
+    const rawPaste = kind === 'paste' && pasteNeedsRawFlag(this.run(['display-message', '-p', '#{version}']).trim());
+    const script = terminalInputScript(this.target(handle), `${this.name(handle)}-input-${randomUUID()}`, data, kind, rawPaste);
     return new Promise((resolve, reject) => {
       const child = execFile(process.env.ORC_TMUX_BIN ?? 'tmux', ['-L', tmuxSocketName(this.stateDir), 'source-file', '-'],
         { timeout: 10_000 }, (error, _stdout, stderr) => {
@@ -451,7 +457,8 @@ export class TerminalBroker {
    * before or after it, never inside. Callers send one request at a time:
    * concurrent requests may arrive out of order.
    */
-  async input(terminalId: string, leaseId: string, data: string): Promise<void> {
+  async input(terminalId: string, leaseId: string, data: string, kind: TerminalInputKind = 'keys'): Promise<void> {
+    if (kind !== 'keys' && kind !== 'paste') throw new ControlError('bad_request', 'kind must be keys or paste', 400);
     if (typeof data !== 'string' || data.length > 8192) throw new ControlError('bad_request', 'data must be at most 8192 characters', 400);
     const terminal = this.withLease(terminalId, leaseId, (current, db) => {
       const send = db.prepare('SELECT expires_at FROM control_leases WHERE resource_type = ? AND resource_id = ?')
@@ -459,7 +466,7 @@ export class TerminalBroker {
       if (send && Date.parse(send.expires_at) > Date.now()) throw new ControlError('busy', 'The coordinator is sending to this terminal; retry shortly', 409);
       return current;
     });
-    await this.driver.input(terminal.handle, data);
+    await this.driver.input(terminal.handle, data, kind);
   }
   resize(terminalId: string, leaseId: string, columns: number, rows: number): void {
     validateSize(columns, rows);

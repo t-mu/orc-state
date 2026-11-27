@@ -9,9 +9,9 @@ import { closeAllDatabases, initEventsDb, withEventDb, withEventDbTransaction } 
 import { commitClaims } from './runStore.ts';
 import { ControlClient } from './controlClient.ts';
 import { startControlServer, type ControlServer } from './controlServer.ts';
-import { CONTROL_TOKEN_FILE, OPERATOR_HEADER, OPERATOR_TOKEN_FILE, type TerminalFrame } from './controlProtocol.ts';
+import { CONTROL_TOKEN_FILE, OPERATOR_HEADER, OPERATOR_TOKEN_FILE, type TerminalFrame, type TerminalInputKind } from './controlProtocol.ts';
 import { TerminalBroker, TmuxTerminalDriver, terminalInputScript, terminalInputTokens, type TerminalDriver } from './terminalBroker.ts';
-import type { TerminalConnection, TerminalSnapshot } from './terminalHost.ts';
+import { TerminalStreams, type TerminalConnection, type TerminalSnapshot } from './terminalHost.ts';
 import { sessionCapabilities } from './sessionCapabilities.ts';
 import { credentialHash } from './sessionCredentials.ts';
 
@@ -42,7 +42,7 @@ class FakeConnection implements TerminalConnection {
 class FakeDriver implements TerminalDriver {
   live = new Set(['tmux:worker-a']);
   connections: FakeConnection[] = [];
-  writes: Array<{ handle: string; data: string }> = [];
+  writes: Array<{ handle: string; data: string; kind?: TerminalInputKind }> = [];
   /** Whether the event DB was inside a transaction, and the lease expiry, when each input was sent. */
   sends: Array<{ inTransaction: boolean; expiresAt: string | undefined }> = [];
   sizes: Array<{ handle: string; columns: number; rows: number }> = [];
@@ -64,13 +64,13 @@ class FakeDriver implements TerminalDriver {
     this.connections.push(connection);
     return connection;
   }
-  async input(handle: string, data: string): Promise<void> {
+  async input(handle: string, data: string, kind?: TerminalInputKind): Promise<void> {
     this.sends.push(withEventDb(dir, (db) => ({
       inTransaction: db.inTransaction,
       expiresAt: (db.prepare("SELECT expires_at FROM control_leases WHERE resource_type = 'terminal'").get() as { expires_at: string } | undefined)?.expires_at,
     })));
     await Promise.resolve();
-    this.writes.push({ handle, data });
+    this.writes.push({ handle, data, ...(kind === 'paste' ? { kind } : {}) });
     const log = this.logs.get(handle);
     if (log) appendFileSync(log, data);
   }
@@ -197,8 +197,7 @@ describe('terminal broker', () => {
 
   it('writes one tmux command per line, joining keys and quoting every argument', () => {
     expect(terminalInputScript('=s:', 'buf', "it's $HOME;\r\x1b[Z\x1b;")).toBe([
-      "set-buffer -b 'buf' -- 'it'\\''s $HOME;'",
-      "paste-buffer -d -p -b 'buf' -t '=s:'",
+      'send-keys -l -t \'=s:\' -- "it\'s \\$HOME;"',
       "send-keys -t '=s:' 'Enter' 'BTab' 'M-;'",
     ].join('\n') + '\n');
   });
@@ -228,6 +227,15 @@ describe('terminal broker', () => {
     expect(driver.sends[0].inTransaction).toBe(false);
     expect(Date.parse(driver.sends[0].expiresAt!)).toBeGreaterThanOrEqual(Date.parse(lease.expires_at));
     expect(driver.writes).toEqual([{ handle: 'tmux:worker-a', data: 'y'.repeat(8192) }]);
+  });
+
+  it('preserves an explicit multiline paste through the public client and broker', async () => {
+    const client = new ControlClient(dir);
+    const id = (await client.openTerminal('provider', 'run-a')).terminal.terminal_id;
+    const lease = await client.acquireTerminal(id, 'writer');
+    await client.inputTerminal(id, lease.lease_id, 'one\ntwo', { kind: 'paste' });
+    expect(driver.writes).toEqual([{ handle: 'tmux:worker-a', data: 'one\ntwo', kind: 'paste' }]);
+    await expect(broker.input(id, lease.lease_id, 'bad', 'raw' as TerminalInputKind)).rejects.toMatchObject({ code: 'bad_request' });
   });
 
   it('extends a lease by its own ttl_ms on input and renew', async () => {
@@ -520,6 +528,47 @@ describe.skipIf(!hasTmux)('real tmux terminal input', () => {
     } finally {
       real.stop(handle);
     }
+  }, 20_000);
+});
+
+describe.skipIf(!hasTmux)('real tmux modes and paste', () => {
+  it('captures active modes on late attach and delivers typing separately from a single multiline paste', async () => {
+    const real = new TmuxTerminalDriver(dir);
+    const handle = 'shell:modes-run';
+    const out = join(dir, 'raw-input');
+    const ready = join(dir, 'raw-ready');
+    const program = join(worktree, 'raw.py');
+    writeFileSync(program, [
+      'import os, sys, tty',
+      'tty.setraw(sys.stdin.fileno())',
+      'sys.stdout.write("NORMAL\\r\\n\\x1b[?1049h\\x1b[?1h\\x1b=\\x1b[?2004h\\x1b[?1003h\\x1b[?1006hBEFORE")',
+      'sys.stdout.flush()',
+      `open(${JSON.stringify(ready)}, "w").close()`,
+      `f = open(${JSON.stringify(out)}, "ab", buffering=0)`,
+      'while True: f.write(os.read(sys.stdin.fileno(), 4096))',
+    ].join('\n'));
+    real.startShell(handle, worktree, join(dir, 'modes.log'));
+    const streams = new TerminalStreams(real);
+    const frames: TerminalFrame[] = [];
+    try {
+      await real.input(handle, `python3 '${program}'\r`);
+      await waitFor(() => { try { readFileSync(ready); return true; } catch { return false; } });
+      streams.open(handle, { send: (frame) => frames.push(frame), end: () => {} });
+      await waitFor(() => frames.some((frame) => frame.type === 'snapshot'));
+      const snapshot = frames.find((frame) => frame.type === 'snapshot')!;
+      expect(snapshot).toMatchObject({ modes: { version: 1, alternate_screen: true, app_cursor: true, app_keypad: true,
+        mouse: { any: true, sgr: true } }, sequence: expect.any(Number) });
+      if (snapshot.type !== 'snapshot') throw new Error('missing snapshot');
+      expect(snapshot.screen).toContain('BEFORE');
+      expect(snapshot.normal_screen).toContain('NORMAL');
+      expect(frames.filter((frame) => frame.type === 'output').map((frame) => Buffer.from(frame.data, 'base64').toString()).join(''))
+        .not.toContain('BEFORE');
+      await real.input(handle, 'x');
+      await real.input(handle, 'one\ntwo', 'paste');
+      await waitFor(() => { try { return readFileSync(out).includes(Buffer.from('two\x1b[201~')); } catch { return false; } });
+      const received = readFileSync(out, 'utf8');
+      expect(received).toMatch(/^x\x1b\[200~one[\r\n]two\x1b\[201~$/);
+    } finally { streams.close(); real.stop(handle); }
   }, 20_000);
 });
 

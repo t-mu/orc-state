@@ -76,9 +76,22 @@ export type StreamFrame =
  * (`reason: 'backlog'` when the viewer was dropped for reading too slowly); the
  * viewer reopens to see the terminal again. Clients ignore frame types and fields they do not know.
  */
+/** Snapshot mode values are null when the tmux version cannot report them. */
+export interface TerminalModes {
+  version: 1;
+  alternate_screen: boolean | null;
+  app_cursor: boolean | null;
+  app_keypad: boolean | null;
+  bracketed_paste: boolean | null;
+  focus_events: boolean | null;
+  mouse: { standard: boolean | null; button: boolean | null; any: boolean | null; sgr: boolean | null; utf8: boolean | null };
+}
+
+export type TerminalInputKind = 'keys' | 'paste';
+
 export type TerminalFrame =
-  | { type: 'snapshot'; screen: string; cursor_x: number; cursor_y: number; columns: number; rows: number }
-  | { type: 'output'; data: string }
+  | { type: 'snapshot'; screen: string; cursor_x: number; cursor_y: number; columns: number; rows: number; modes?: TerminalModes; normal_screen?: string; sequence?: number }
+  | { type: 'output'; data: string; sequence?: number }
   | { type: 'resize'; columns: number; rows: number }
   | { type: 'exit'; reason: string }
   | { type: 'heartbeat' };

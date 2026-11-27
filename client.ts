@@ -18,7 +18,7 @@ export type { CallOptions, ControlClientOptions, EventFilter, EventRow, Operator
 export { CONTROL_PROTOCOL_VERSION, ControlError } from './lib/controlProtocol.ts';
 export type {
   AckState, ControlEndpoint, ControlErrorBody, ControlErrorCode, ControlResponse,
-  SessionOutputTail, SessionTerminalView, StreamFrame, SubmitCommandRequest, TerminalFrame,
+  SessionOutputTail, SessionTerminalView, StreamFrame, SubmitCommandRequest, TerminalFrame, TerminalInputKind, TerminalModes,
 } from './lib/controlProtocol.ts';
 export type { DurableCommand } from './lib/commandDelivery.ts';
 export type { SemanticMessage, SendMessageInput } from './lib/messageRouter.ts';

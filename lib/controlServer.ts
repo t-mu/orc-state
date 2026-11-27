@@ -233,7 +233,7 @@ export async function startControlServer(stateDir: string, options: ControlServe
     protocol_versions: CONTROL_PROTOCOL_VERSIONS,
     schema_version: RUNTIME_SCHEMA_VERSION,
     schemas: codeSchemaSupport(),
-    features: ['session_output_tail_v1'],
+    features: ['session_output_tail_v1', 'terminal_modes_v1', 'terminal_paste_v1', 'terminal_snapshot_sequence_v1'],
     started_at: new Date().toISOString(),
     ...captureCodeIdentity(options.codeRoot),
   };
@@ -481,7 +481,7 @@ export async function startControlServer(stateDir: string, options: ControlServe
       }
       const raw = url.searchParams.get('max_bytes');
       if (raw !== null && !/^\d+$/.test(raw)) throw new ControlError('bad_request', 'max_bytes must be an integer', 400);
-      return ok(await sessionOutputTail(stateDir, decodeURIComponent(outputRoute[1]), raw === null ? undefined : Number(raw)));
+      return ok(await sessionOutputTail(stateDir, decodePathSegment(outputRoute[1]), raw === null ? undefined : Number(raw)));
     }
     if (req.method === 'GET' && url.pathname === '/v1/sessions') return ok({ sessions: terminals.sessions() });
     if (req.method === 'POST' && url.pathname === '/v1/terminals/provider') {
@@ -518,7 +518,7 @@ export async function startControlServer(stateDir: string, options: ControlServe
           throw new ControlError('bad_request', 'Invalid lease action', 400);
         }
         if (typeof body.lease_id !== 'string') throw new ControlError('bad_request', 'lease_id is required', 400);
-        if (action === 'input') { await terminals.input(terminalId, body.lease_id, body.data as string); return ok({}); }
+        if (action === 'input') { await terminals.input(terminalId, body.lease_id, body.data as string, body.kind as import('./controlProtocol.ts').TerminalInputKind | undefined); return ok({}); }
         if (action === 'resize') { terminals.resize(terminalId, body.lease_id, Number(body.columns), Number(body.rows)); return ok({}); }
       }
     }
