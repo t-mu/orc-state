@@ -53,6 +53,7 @@ describe('sessionOutputTail', () => {
   it('drops split UTF-8 at both boundaries and bounds replacement bytes', async () => {
     writeFileSync(log, Buffer.concat([Buffer.from('😀hi'), Buffer.from([0xf0, 0x9f])]));
     expect((await sessionOutputTail(dir, 'session-a', 7)).text).toBe('hi');
+    expect(await sessionOutputTail(dir, 'session-a', 100)).toMatchObject({ text: '😀hi', truncated: true });
     writeFileSync(log, Buffer.from([255, 255, 255, 255]));
     const result = await sessionOutputTail(dir, 'session-a', 4);
     expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(4);

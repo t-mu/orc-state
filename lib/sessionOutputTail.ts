@@ -41,14 +41,16 @@ export async function sessionOutputTail(stateDir: string, sessionId: string, max
       let first = 0;
       if (start > 0) while (first < Math.min(3, bytesRead) && (buffer[first] & 0xc0) === 0x80) first += 1;
       // Streaming decode omits an incomplete final character during an append/truncate.
-      const text = new TextDecoder('utf-8', { ignoreBOM: true }).decode(buffer.subarray(first, bytesRead), { stream: true });
+      const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+      const text = decoder.decode(buffer.subarray(first, bytesRead), { stream: true });
+      const incompleteSuffix = decoder.decode().length > 0;
       // Invalid source bytes can expand to replacement characters. Bound the returned UTF-8 too.
       const bounded = new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.from(text).subarray(0, maxBytes), { stream: true });
       const after = await file.stat();
       const current = await stat(path).catch(() => null);
       return {
         session_id: sessionId, availability: 'available', source_scope: 'agent', text: bounded,
-        truncated: start > 0 || bytesRead < buffer.length || bounded !== text,
+        truncated: start > 0 || bytesRead < buffer.length || bounded !== text || incompleteSuffix,
         observed_at: new Date().toISOString(),
         source: {
           size_bytes: before.size, modified_at: before.mtime.toISOString(), bytes_read: bytesRead,
