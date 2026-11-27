@@ -161,7 +161,7 @@ describe.skipIf(!hasTmux)('orc terminal --view-first (a cockpit agent tab)', () 
     expect(tmux(['display-message', '-p', '-t', '=tab:', '#{cursor_x} #{cursor_y}']).stdout.trim()).toBe('0 1');
     keys('-l', 'q');
     await waitFor(() => input.mock.calls.length > 0);
-    expect(input).toHaveBeenCalledWith('term-1', 'lease-1', 'q');
+    expect(input).toHaveBeenCalledWith('term-1', 'lease-1', 'q', undefined);
     keys('C-]');
     await waitFor(() => release.mock.calls.length > 0);
     expect(release).toHaveBeenCalledWith('term-1', 'lease-1');

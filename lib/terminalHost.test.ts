@@ -161,6 +161,39 @@ describe('TerminalStreams', () => {
     streams.close();
   });
 
+  it('drops queued pre-capture output for each late viewer and sequences subsequent bytes', async () => {
+    const { fake } = source();
+    const connection = new FakeConnection();
+    let captured!: (value: ReturnType<TerminalSource['snapshot']>) => void;
+    const ordered = {
+      ...fake,
+      connect: () => Object.assign(connection, {
+        snapshot: () => new Promise<ReturnType<TerminalSource['snapshot']>>((resolve) => { captured = resolve; }),
+      }),
+    };
+    const streams = new TerminalStreams(ordered);
+    const first = viewer();
+    const close = streams.open('a', first);
+    connection.emit('already in capture');
+    captured(fake.snapshot('a'));
+    await Promise.resolve();
+    connection.emit('fresh');
+    expect(first.frames.map((frame) => frame.type)).toEqual(['snapshot', 'output']);
+    expect(first.frames[0]).toMatchObject({ sequence: 1 });
+    expect(first.frames[1]).toEqual({ type: 'output', data: Buffer.from('fresh').toString('base64'), sequence: 2 });
+    const second = viewer();
+    streams.open('a', second);
+    connection.emit('in second capture');
+    captured(fake.snapshot('a'));
+    await Promise.resolve();
+    connection.emit('later');
+    expect(second.frames).toHaveLength(2);
+    expect(second.frames[0]).toMatchObject({ sequence: 3 });
+    expect(second.frames[1]).toMatchObject({ sequence: 4 });
+    close();
+    streams.close();
+  });
+
   it('shares one connection per terminal and stops it with the last viewer', () => {
     const { fake, connections } = source();
     const streams = new TerminalStreams(fake);

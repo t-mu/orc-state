@@ -541,7 +541,7 @@ describe.skipIf(!hasTmux)('real tmux modes and paste', () => {
     writeFileSync(program, [
       'import os, sys, tty',
       'tty.setraw(sys.stdin.fileno())',
-      'sys.stdout.write("NORMAL\\r\\n\\x1b[?1049h\\x1b[?1h\\x1b=\\x1b[?2004h\\x1b[?1003h\\x1b[?1006hBEFORE")',
+      'sys.stdout.write("NORMAL\\r\\n\\x1b[?1049h\\x1b[?1h\\x1b=\\x1b[?2004h\\x1b[?1003h\\x1b[?1006h\\x1b[?1004hBEFORE")',
       'sys.stdout.flush()',
       `open(${JSON.stringify(ready)}, "w").close()`,
       `f = open(${JSON.stringify(out)}, "ab", buffering=0)`,
@@ -559,6 +559,9 @@ describe.skipIf(!hasTmux)('real tmux modes and paste', () => {
       expect(snapshot).toMatchObject({ modes: { version: 1, alternate_screen: true, app_cursor: true, app_keypad: true,
         mouse: { any: true, sgr: true } }, sequence: expect.any(Number) });
       if (snapshot.type !== 'snapshot') throw new Error('missing snapshot');
+      if (spawnSync('tmux', ['-V'], { encoding: 'utf8' }).stdout.trim() === 'tmux 3.8') {
+        expect(snapshot.modes).toMatchObject({ bracketed_paste: true, focus_events: true });
+      }
       expect(snapshot.screen).toContain('BEFORE');
       expect(snapshot.normal_screen).toContain('NORMAL');
       expect(frames.filter((frame) => frame.type === 'output').map((frame) => Buffer.from(frame.data, 'base64').toString()).join(''))
@@ -566,7 +569,8 @@ describe.skipIf(!hasTmux)('real tmux modes and paste', () => {
       await real.input(handle, 'x');
       await real.input(handle, 'one\ntwo', 'paste');
       await waitFor(() => { try { return readFileSync(out).includes(Buffer.from('two\x1b[201~')); } catch { return false; } });
-      const received = readFileSync(out, 'utf8');
+      // Attaching a control client may legitimately generate focus-in/out reports.
+      const received = readFileSync(out, 'utf8').replace(/\x1b\[[IO]/g, '');
       expect(received).toMatch(/^x\x1b\[200~one[\r\n]two\x1b\[201~$/);
     } finally { streams.close(); real.stop(handle); }
   }, 20_000);

@@ -954,6 +954,10 @@ describe('session output-tail extension', () => {
       .rejects.toMatchObject({ code: 'forbidden' });
     await expect(new ControlClient(dir, { credential: 'other-project-secret' }).outputTail('session-a'))
       .rejects.toMatchObject({ code: 'unauthenticated' });
+    const token = readFileSync(join(dir, CONTROL_TOKEN_FILE), 'utf8').trim();
+    expect((await rawGet({ 'x-orc-protocol': '1' }, '/v1/sessions/session-a/output-tail')).status).toBe(401);
+    expect((await rawGet({ 'x-orc-protocol': '1', authorization: `Bearer ${token}`, [OPERATOR_HEADER]: readFileSync(join(dir, OPERATOR_TOKEN_FILE), 'utf8').trim() },
+      '/v1/sessions/session-a/output-tail?path=%2Fetc%2Fpasswd')).status).toBe(400);
     await expect(new ControlClient(dir).outputTail('../operator.token')).rejects.toMatchObject({ code: 'not_found' });
     await expect(new ControlClient(dir).outputTail('session-a', { maxBytes: 262145 })).rejects.toMatchObject({ code: 'bad_request' });
   });
