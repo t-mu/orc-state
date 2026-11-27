@@ -119,11 +119,20 @@ describe.skipIf(!hasTmux)('runApp (private tmux server)', () => {
     const master = 'orc-master-explorer';
     const created = tmux('new-session', '-d', '-s', master, '-x', '100', '-y', '30', 'env -i TERM=tmux-256color PS1="$ " LANG=C.UTF-8 sh');
     expect(created.status, created.stderr).toBe(0);
-    // A stand-in for `orc cockpit explorer`: it shows its project, echoes each read in brackets and quits on q, as the explorer's list does.
-    const reader = "process.stdin.setRawMode(true); process.stdin.on('data', (d) => { const s = d.toString(); if (s === 'q') process.exit(0); process.stdout.write('[' + s + ']'); });".replace(/'/g, '"');
+    // Report readiness after raw input is installed. Reads can contain several keys, as in the real explorer.
+    const reader = [
+      'process.stdin.setRawMode(true);',
+      'process.stdin.on("data", (data) => {',
+      '  for (const key of data.toString()) {',
+      '    if (key === "q") process.exit(0);',
+      '    process.stdout.write("[" + key + "]");',
+      '  }',
+      '});',
+      'process.stdout.write("explorer-for-" + process.argv[1] + "\\n");',
+    ].join(' ');
     const host = tmuxExplorerHost({
       tmuxBinary: 'tmux', socket: explorerSocket,
-      command: (projectId) => `echo explorer-for-$(printf %s ${projectId}); exec ${process.execPath} -e '${reader}'`,
+      command: (projectId) => `exec ${process.execPath} -e '${reader}' ${projectId}`,
     });
     const { terminal, app } = startReal([projectState('fake', { master: { socket, session: master } })], host);
     await waitForSlotLine(terminal, '$');
@@ -133,7 +142,7 @@ describe.skipIf(!hasTmux)('runApp (private tmux server)', () => {
     await waitForSlotLine(terminal, 'explorer-for-fake');
     expect(explorerTmux('display-message', '-p', '-t', '=explorer-fake:', '#{window_width}x#{window_height} #{status}').stdout.trim()).toBe('43x16 off');
     await waitForTabBar(terminal, 1, ' tasks ×');
-    // Its keys reach it one read each, also when they arrive in one read (j and k navigate the real explorer); the master gets none.
+    // Every key is processed, including coalesced reads (j and k navigate the real explorer); the master gets none.
     terminal.type('jjk');
     await waitForSlotLine(terminal, '[j][j][k]');
 
