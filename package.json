@@ -1,6 +1,6 @@
 {
   "name": "orc-state",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Provider-agnostic orchestration runtime for coding agents (Claude, Codex, Gemini): dispatches tasks to workers in isolated git worktrees, with SQLite-backed state kept outside the repository.",
   "type": "module",
   "license": "MIT",

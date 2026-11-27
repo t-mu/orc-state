@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-27
+
+### Added
+
+- Bounded session output tails for desktop clients through `GET /v1/sessions/<session_id>/output-tail` and `ControlClient.outputTail()`, with explicit source scope and health feature discovery.
+- Versioned terminal snapshot modes, saved normal-screen content and an ordered snapshot/live-output sequence point.
+- Explicit terminal paste input, preserving multiline text as one paste while ordinary typing is sent as keys.
+- Configurable client response-body and stream-line byte limits, typed limit errors, event-stream heartbeat callbacks and queued `ProjectWatcher.requestStatusRefresh()`.
+- Master MCP tools for reading and setting project configuration.
+
+### Fixed
+
+- Repeated worker answers preserve newer pending questions and emit no duplicate response event. Delayed event replay also preserves the newer wait.
+- Cockpit, watch and TUI registry errors clear when registry reads recover without a project-set change.
+- Control sockets fall back to local runtime storage when shared mounts reject socket binding or permissions.
+- Waiting worker questions notify the master with periodic reminders.
+- Unconfigured worker pools follow the project's or master's provider default.
+- Task creation accepts a full reference whose prefix matches its feature.
+- CLI and MCP worker answers both record decision memory.
+- Isolagent initialization can be repeated after partial setup, and builds can copy assets on virtiofs.
+
+
 ## [1.0.0] - 2026-11-13
 
 A rewrite of orc's core. No upgrade path from 0.3: register the repository again ([Upgrading from 0.3](docs/getting-started.md#upgrading-from-03)).
