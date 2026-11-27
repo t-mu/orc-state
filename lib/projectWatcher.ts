@@ -148,6 +148,14 @@ export class ProjectWatcher {
     return [...this.watched.values()].map((w) => ({ ...w.state }));
   }
 
+  /** Coalesce an explicit refresh with event-driven refreshes. False when the project is not connected. */
+  requestStatusRefresh(projectId: string): boolean {
+    const watched = this.watched.get(projectId);
+    if (!watched || !this.active(watched) || watched.state.connection !== 'running') return false;
+    this.scheduleStatus(watched);
+    return true;
+  }
+
   /** Read the registry and connect to every project. Idempotent while running. */
   start(): void {
     if (this.running) return;
@@ -338,9 +346,11 @@ export class ProjectWatcher {
 
   /** Coalesce the events of one `statusDebounceMs` window into one status refresh. */
   private scheduleStatus(w: Watched): void {
+    if (w.refreshing) { w.statusDirty = true; return; }
     if (w.statusTimer !== null) return;
     w.statusTimer = this.timers.setTimeout(() => {
       w.statusTimer = null;
+      if (!this.active(w) || w.state.connection !== 'running') return;
       if (w.refreshing) { w.statusDirty = true; return; }
       w.refreshing = this.refreshStatus(w);
     }, this.statusDebounceMs);

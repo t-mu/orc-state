@@ -50,7 +50,9 @@ export type ControlErrorCode =
   /** Client-side only: the caller's AbortSignal fired; the request was destroyed. */
   | 'aborted'
   /** Client-side only: no answer within the call's timeout; the coordinator may still have applied it, so never retry blindly. */
-  | 'timeout';
+  | 'timeout'
+  /** Client-side only: a response body or stream line exceeded its configured byte limit. */
+  | 'limit_exceeded';
 
 export interface ControlErrorBody { code: ControlErrorCode; message: string }
 

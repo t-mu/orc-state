@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { isAbsolute, join } from 'node:path';
-import { createInterface } from 'node:readline';
 import {
   CONTROL_ENDPOINT_FILE, CONTROL_PROTOCOL_VERSION, CONTROL_PROTOCOL_VERSIONS, CONTROL_TOKEN_FILE, ControlError, OPERATOR_TOKEN_FILE,
   OPERATOR_HEADER, PROTOCOL_HEADER, SESSION_HEADER,
@@ -46,11 +45,23 @@ export type { OperatorResult, OperatorResults } from './operatorMutations.ts';
  */
 export interface CallOptions { signal?: AbortSignal | undefined; timeoutMs?: number | undefined }
 
+/** Event-stream callbacks do not change the event cursor or yield synthetic events. */
+export interface EventStreamOptions extends CallOptions {
+  onHeartbeat?: (cursor: number) => void;
+}
+
+export const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+export const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
+
 export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 /** Default floor for calls that carry large bodies (task and plan import, up to 32 MiB). */
 export const LONG_REQUEST_TIMEOUT_MS = 300_000;
 
 export interface ControlClientOptions {
+  /** Maximum received JSON body size, including error responses (default 16 MiB). */
+  maxBodyBytes?: number;
+  /** Maximum NDJSON line size, measured in bytes before UTF-8 decoding (default 1 MiB). */
+  maxLineBytes?: number;
   /** The session secret the caller presents (ORC_SESSION_SECRET or ORC_MASTER_SECRET). */
   credential?: string | null;
   /** Default per-request timeout (10 s); a call's own `timeoutMs` overrides it. */
@@ -178,6 +189,8 @@ function streamOptions(call: AbortSignal | CallOptions | undefined): CallOptions
 
 export class ControlClient {
   private readonly stateDir: string;
+  private readonly maxBodyBytes: number;
+  private readonly maxLineBytes: number;
   private readonly credential: string | null;
   private readonly timeoutMs: number;
   private readonly streamIdleMs: number;
@@ -192,6 +205,11 @@ export class ControlClient {
   constructor(stateDir: string, options: ControlClientOptions = {}) {
     if (typeof stateDir !== 'string' || !isAbsolute(stateDir)) {
       throw new TypeError(`ControlClient needs the project's absolute state directory (state_dir from listProjects), got ${JSON.stringify(stateDir)}`);
+    }
+    this.maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+    this.maxLineBytes = options.maxLineBytes ?? DEFAULT_MAX_LINE_BYTES;
+    for (const [key, value] of [['maxBodyBytes', this.maxBodyBytes], ['maxLineBytes', this.maxLineBytes]] as const) {
+      if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${key} must be a positive integer`);
     }
     this.stateDir = stateDir;
     this.credential = options.credential ?? null;
@@ -256,7 +274,16 @@ export class ControlClient {
         headers: { ...this.headers(token), ...(text ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } : {}) },
       }, (res) => {
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let bytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > this.maxBodyBytes) {
+            res.destroy();
+            fail(new ControlError('limit_exceeded', `Control response exceeds maxBodyBytes (${this.maxBodyBytes})`, 413));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on('error', (error) => fail(connectionError(error)));
         res.on('end', () => {
           const status = res.statusCode ?? 500;
@@ -505,9 +532,10 @@ export class ControlClient {
    * Callers reconnect with the last seq they processed to resume without gaps.
    * Aborting `call` (a signal or `CallOptions`) ends the stream without an error.
    */
-  async *subscribe(after: number, call?: AbortSignal | CallOptions): AsyncGenerator<EventRow> {
+  async *subscribe(after: number, call?: AbortSignal | EventStreamOptions): AsyncGenerator<EventRow> {
     for await (const frame of this.ndjson<StreamFrame>(`/v1/events/stream?after=${after}`, streamOptions(call))) {
       if (frame.type === 'event') yield { seq: frame.seq, event: frame.event };
+      else if (frame.type === 'heartbeat' && call && !(call instanceof AbortSignal)) call.onHeartbeat?.(frame.cursor);
       else if (frame.type === 'closed') return;
     }
   }
@@ -533,7 +561,16 @@ export class ControlClient {
       const req = request({ socketPath: endpoint.path, path, method: 'GET', agent: false, headers: this.headers(token), ...(signal ? { signal } : {}) }, (res) => {
         if (res.statusCode === 200) { if (settle()) resolve(res); else res.destroy(); return; }
         const chunks: Buffer[] = [];
-        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        let bytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          bytes += chunk.length;
+          if (bytes > this.maxBodyBytes) {
+            res.destroy();
+            fail(new ControlError('limit_exceeded', `Control response exceeds maxBodyBytes (${this.maxBodyBytes})`, 413));
+            return;
+          }
+          chunks.push(chunk);
+        });
         res.on('error', (error) => fail(connectionError(error)));
         res.on('end', () => {
           const status = res.statusCode ?? 500;
@@ -572,19 +609,38 @@ export class ControlClient {
     // The daemon heartbeats every few seconds; silence for longer means it is stalled or gone.
     let idle: NodeJS.Timeout | undefined;
     let stalled = false;
-    const lines = createInterface({ input: res, crlfDelay: Infinity });
+    let parts: Buffer[] = [];
+    let bytes = 0;
     const rearm = (): void => {
       clearTimeout(idle);
-      idle = setTimeout(() => { stalled = true; lines.close(); res.destroy(); }, this.streamIdleMs);
+      idle = setTimeout(() => { stalled = true; res.destroy(); }, this.streamIdleMs);
     };
     rearm();
-    // A destroyed response emits 'close', not 'end', which would leave the reader waiting.
-    res.on('close', () => lines.close());
     try {
-      for await (const line of lines) {
-        rearm();
-        if (!line) continue;
-        yield JSON.parse(line) as T;
+      for await (const chunk of res) {
+        const buffer = chunk as Buffer;
+        let start = 0;
+        while (start < buffer.length) {
+          const newline = buffer.indexOf(0x0a, start);
+          const end = newline < 0 ? buffer.length : newline;
+          const segment = buffer.subarray(start, end);
+          bytes += segment.length;
+          if (bytes > this.maxLineBytes) {
+            throw new ControlError('limit_exceeded', `Control stream line exceeds maxLineBytes (${this.maxLineBytes})`, 413);
+          }
+          parts.push(segment);
+          if (newline < 0) break;
+          const line = Buffer.concat(parts, bytes).toString('utf8').replace(/\r$/, '');
+          parts = [];
+          bytes = 0;
+          rearm();
+          if (line) yield JSON.parse(line) as T;
+          start = newline + 1;
+        }
+      }
+      if (bytes > 0 && res.complete) {
+        const line = Buffer.concat(parts, bytes).toString('utf8').replace(/\r$/, '');
+        if (line) yield JSON.parse(line) as T;
       }
       if (stalled) throw new ControlError('unavailable', `No frame from the control daemon for ${this.streamIdleMs} ms`, 503);
       // A stream that ends without a final frame was cut: shutdown writes `closed`/`exit` first.
@@ -598,7 +654,6 @@ export class ControlClient {
       throw error;
     } finally {
       clearTimeout(idle);
-      lines.close();
       res.destroy();
     }
   }

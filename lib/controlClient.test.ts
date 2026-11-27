@@ -306,3 +306,64 @@ describe('ControlClient project selection', () => {
     expect(() => new ControlClient('/abs/state')).not.toThrow();
   });
 });
+
+describe('ControlClient receive limits and stream heartbeats', () => {
+  it('bounds successful and error HTTP bodies with a typed error', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200);
+      res.write('x'.repeat(40));
+      res.end('x'.repeat(40));
+    };
+    await expect(new ControlClient(dir, { maxBodyBytes: 64 }).health()).rejects.toMatchObject({ code: 'limit_exceeded' });
+    handler = (_req, res) => { res.writeHead(503); res.end('x'.repeat(80)); };
+    await expect(drainAll(new ControlClient(dir, { maxBodyBytes: 64 }).subscribe(0))).rejects.toMatchObject({ code: 'limit_exceeded' });
+    for (const maxBodyBytes of [0, -1, Infinity, 1.5]) expect(() => new ControlClient(dir, { maxBodyBytes })).toThrow(RangeError);
+  });
+
+  it('accepts an exact body bound and rejects the next byte', async () => {
+    const body = JSON.stringify(okBody({ value: 'é' }));
+    handler = (_req, res) => { res.writeHead(200); res.end(body); };
+    expect(await new ControlClient(dir, { maxBodyBytes: Buffer.byteLength(body) }).health()).toEqual({ value: 'é' });
+    await expect(new ControlClient(dir, { maxBodyBytes: Buffer.byteLength(body) - 1 }).health()).rejects.toMatchObject({ code: 'limit_exceeded' });
+  });
+
+  it('rejects a long unterminated stream line across chunks', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      res.write('x'.repeat(40));
+      res.end('x'.repeat(40));
+    };
+    await expect(drainAll(new ControlClient(dir, { maxLineBytes: 64 }).subscribe(0))).rejects.toMatchObject({ code: 'limit_exceeded' });
+  });
+
+  it('exposes heartbeats without advancing or synthesizing delivered events', async () => {
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      const frames = [
+        { type: 'heartbeat', cursor: 3 },
+        { type: 'event', seq: 4, event: null },
+        { type: 'heartbeat', cursor: 4 },
+        { type: 'closed', reason: 'done' },
+      ];
+      res.end(frames.map((frame) => JSON.stringify(frame)).join('\r\n') + '\n');
+    };
+    const heartbeats: number[] = [];
+    const rows = await drainAll(new ControlClient(dir).subscribe(0, { onHeartbeat: (cursor) => heartbeats.push(cursor) }));
+    expect(heartbeats).toEqual([3, 4]);
+    expect(rows).toEqual([{ seq: 4, event: null }]);
+  });
+
+  it('counts stream bytes rather than characters and decodes split UTF-8 only after a full line', async () => {
+    const frame = JSON.stringify({ type: 'event', seq: 1, event: { text: 'é' } });
+    const bytes = Buffer.from(frame + '\n');
+    handler = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+      const at = bytes.indexOf(0xc3) + 1;
+      res.write(bytes.subarray(0, at));
+      res.end(bytes.subarray(at));
+    };
+    const rows = await drainAll(new ControlClient(dir, { maxLineBytes: Buffer.byteLength(frame) }).subscribe(0));
+    expect(rows).toMatchObject([{ seq: 1, event: { text: 'é' } }]);
+    await expect(drainAll(new ControlClient(dir, { maxLineBytes: Buffer.byteLength(frame) - 1 }).subscribe(0))).rejects.toMatchObject({ code: 'limit_exceeded' });
+  });
+});

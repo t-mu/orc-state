@@ -15,6 +15,7 @@ class FakeCoordinator {
   events: Array<{ seq: number; event: { event: string } }> = [];
   protocolVersions: [number, number] = [1, CONTROL_PROTOCOL_VERSION];
   streamOpens: number[] = [];
+  statusRequests = 0;
   private server: Server | null = null;
   private streams = new Set<{ res: ServerResponse; after: number }>();
 
@@ -44,6 +45,7 @@ class FakeCoordinator {
       if (url.pathname === '/v1/health') {
         reply({ version: 't', protocol_version: this.protocolVersions[1], protocol_versions: this.protocolVersions });
       } else if (url.pathname === '/v1/status') {
+        this.statusRequests += 1;
         reply({ cursor: this.events.at(-1)?.seq ?? 0, agents: [{ agent_id: 'w1', attention: { reason: 'no_progress' } }] });
       } else if (url.pathname === '/v1/events/stream') {
         const after = Number(url.searchParams.get('after'));
@@ -150,6 +152,59 @@ describe('ProjectWatcher', () => {
     expect(seqs(updates, 'b')).toEqual([1]);
     // An event triggers a (coalesced) status refresh.
     await until(() => updates.filter((u) => u.type === 'status' && u.project_id === 'a').length >= 2);
+  });
+
+  it('coalesces requested status refreshes with events and refuses stopped or missing projects', async () => {
+    const a = await coordinator();
+    const { watcher: w } = watch([project('a', a), project('stopped', null)]);
+    await until(() => connection(w, 'a') === 'running');
+    const before = a.statusRequests;
+    for (let index = 0; index < 5; index++) expect(w.requestStatusRefresh('a')).toBe(true);
+    a.append();
+    expect(w.requestStatusRefresh('missing')).toBe(false);
+    expect(w.requestStatusRefresh('stopped')).toBe(false);
+    await until(() => a.statusRequests > before);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(a.statusRequests).toBe(before + 1);
+    await w.stop();
+    expect(w.requestStatusRefresh('a')).toBe(false);
+  });
+
+  it('serializes refresh requests arriving during an in-flight status read', async () => {
+    const a = await coordinator();
+    const entry = project('a', a);
+    const client = new ControlClient(a.dir);
+    let calls = 0;
+    let inFlight = 0;
+    let maximum = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const w = new ProjectWatcher({
+      listProjects: () => [entry()], statusDebounceMs: 1,
+      createClient: () => ({
+        health: (options) => client.health(options),
+        subscribe: (after, options) => client.subscribe(after, options),
+        status: async (query, options) => {
+          calls += 1;
+          inFlight += 1;
+          maximum = Math.max(maximum, inFlight);
+          try {
+            if (calls === 2) await gate;
+            return await client.status(query, options);
+          } finally { inFlight -= 1; }
+        },
+      }),
+    });
+    watcher = w;
+    w.start();
+    await until(() => connection(w, 'a') === 'running');
+    w.requestStatusRefresh('a');
+    await until(() => calls === 2);
+    for (let index = 0; index < 5; index++) w.requestStatusRefresh('a');
+    release();
+    await until(() => calls === 3 && inFlight === 0);
+    expect(maximum).toBe(1);
+    expect(calls).toBe(3);
   });
 
   it('follows a coordinator restart and resumes from the last cursor without duplicates or gaps', async () => {

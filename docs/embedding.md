@@ -121,3 +121,21 @@ Run `orc doctor --project=<id>` with the same environment to confirm tmux, the p
 2. Restart the coordinator; it keeps the code it started with: `orc coordinator restart --project=<id>` (runs and live worker sessions are kept and adopted). See [getting-started.md → Upgrading while a coordinator runs](getting-started.md#upgrading-while-a-coordinator-runs).
 3. Re-read `health()`: `version` and `build_id` should equal the installed package.
 4. `listProjects()` throws `RegistrySchemaError` (`{ version, supportedVersion }`) when a newer orc wrote `registry.db`: update the app's `orc-state` dependency before using it again.
+
+## Bounded receiving and explicit refresh
+
+`ControlClientOptions.maxBodyBytes` defaults to 16 MiB for JSON HTTP replies, including
+error replies. `maxLineBytes` defaults to 1 MiB for each event or terminal NDJSON line.
+Both require positive integer byte counts. Receiving more fails with
+`ControlError.code === 'limit_exceeded'` and closes the response. A mutation may
+already have applied when its reply exceeds the limit. Never retry it blindly.
+
+`client.subscribe(after, { signal, onHeartbeat: cursor => ... })` exposes complete
+event-stream heartbeat frames without changing yielded events or the consumer's
+processed-event cursor. The existing idle watchdog continues to detect silent streams.
+
+`watcher.requestStatusRefresh(projectId)` queues an explicit status read using the
+same debounce and serialization as event-driven refreshes. It returns false for
+unknown, stopped, disconnected or retired projects. An in-flight refresh is followed
+by one coalesced refresh when new requests arrive. It never opens a second status
+request in parallel for that project.
